@@ -28,6 +28,16 @@ class DeviceStateTest {
         val off = DeviceStateChanges.diff(baseline(after), snapshot(), 2_100, live = true, sharing = true).single()
         assertEquals(SharingReason.AIRPLANE_MODE_OFF, off.reason)
     }
+    @Test fun anUnknownGpsProviderDuringAProfileSwitchIsNotAGpsChange() {
+        // A background Android user is told the GPS provider is disabled; that answer is recorded as unknown.
+        val before = baseline(snapshot())
+        val background = snapshot(provider = null)
+        assertTrue(DeviceStateChanges.diff(before, background, 2_000, live = true, sharing = true).isEmpty())
+        val carried = DeviceStateChanges.baseline(before, background, 2_000)
+        assertTrue(carried.getBoolean("gps_provider"))
+        assertTrue(DeviceStateChanges.diff(carried, snapshot(), 2_100, live = true, sharing = true).isEmpty())
+        assertEquals(SharingReason.GPS_PROVIDER_OFF, DeviceStateChanges.diff(carried, snapshot(provider = false), 2_200, live = true, sharing = true).single().reason)
+    }
     @Test fun noChangeMeansNoEventEvenWhenContextChanges() {
         val before = baseline(snapshot(locked = false))
         assertTrue(DeviceStateChanges.diff(before, snapshot(locked = true, interactive = false, network = "cellular"), 2_000, live = true, sharing = true).isEmpty())

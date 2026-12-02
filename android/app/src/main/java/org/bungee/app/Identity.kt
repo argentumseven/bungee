@@ -97,9 +97,8 @@ class Identity(context: Context) {
         get() = appLockPreference.read { prefs.getBoolean("app_lock", false) }
         set(value) { appLockPreference.write { prefs.edit().putBoolean("app_lock", value).commit() } }
     var allowLocate: Boolean
-        get() = !profileCompanion && locationPreference.read { prefs.getBoolean("allow_locate", true) }
+        get() = locationPreference.read { prefs.getBoolean("allow_locate", true) }
         set(value) = PrivacySends.fence.change {
-            check(!value || !profileCompanion) { "GPS stays with the primary phone" }
             synchronized(GpsStorage.lock) {
                 if (value && !allowLocate) newJournal().clear()
                 locationPreference.write {
@@ -120,6 +119,10 @@ class Identity(context: Context) {
             putSecret("gps_epoch_v1", epoch)
         } }
     }
+    /** Whether the home server accepts this linked profile's GPS into the phone's history. */
+    var profileGpsSupported: Boolean
+        get() = state("profile_gps").optBoolean("supported")
+        set(value) { if (value != profileGpsSupported) saveState("profile_gps", JSONObject().put("supported", value)) }
     var allowCommands: Boolean
         get() = commandPreference.read { prefs.getBoolean(COMMAND_CONSENT, false) }
         set(value) {

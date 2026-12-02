@@ -481,11 +481,7 @@ pub async fn sync(
             params![serde_json::to_string(&caps).unwrap(), id],
         )?;
     }
-    let epoch: String = db.query_row(
-        "SELECT gps_epoch FROM devices WHERE id=? AND revoked=0",
-        [&id],
-        |r| r.get(0),
-    )?;
+    let epoch = crate::profiles::gps_epoch(&db, &id)?;
     let accepted_sharing_events = if ordered {
         crate::sharing::commit(&db, &id, r.sharing_epoch.as_deref(), &r.sharing_events)?
     } else {

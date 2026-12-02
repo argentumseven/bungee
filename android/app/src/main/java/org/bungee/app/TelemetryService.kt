@@ -70,6 +70,10 @@ class TelemetryService : Service() {
     private var locationForeground = false
     @Volatile private var diagnosticsSupported = false
     @Volatile private var profileFocusSupported = false
+    /** The server stores a linked profile's GPS in the phone's history (1.1.26+). Persisted so an offline start still collects. */
+    @Volatile private var profileGpsSupported = false
+    /** Set when this Android user changes foreground state, so the sampler starts or pauses without waiting out its pause. */
+    private val resample = AtomicBoolean(false)
     private var wasForeground = false
     private var lastForegroundMs: Long? = null
     @Synchronized private fun foregroundReport(): Pair<Boolean, Long?> {
@@ -81,6 +85,8 @@ class TelemetryService : Service() {
     private val foregroundReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             foregroundReport()
+            resample.set(true)
+            sampleTick.trySend(Unit)
             connectionWakeup.trySend(Unit)
         }
     }
@@ -93,7 +99,7 @@ class TelemetryService : Service() {
     }
     /** Android does not let any app switch Location on, so the one useful thing is a one-tap path to the setting. */
     private fun syncLocationAlert(servicesOff: Boolean) {
-        val needed = servicesOff && !identity.profileCompanion && identity.allowLocate && hasLocation(this)
+        val needed = servicesOff && identity.allowLocate && hasLocation(this)
         val manager = getSystemService(NotificationManager::class.java)
         if (needed && !locationAlertShown) {
             locationAlertShown = true
@@ -126,7 +132,7 @@ class TelemetryService : Service() {
         val alarms = getSystemService(AlarmManager::class.java)
         runCatching { alarms.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, target, tickIntent) }
         try {
-            while (elapsed() < target) withTimeoutOrNull((target - elapsed()).coerceIn(1L, 30_000L)) { sampleTick.receive() }
+            while (elapsed() < target && !resample.getAndSet(false)) withTimeoutOrNull((target - elapsed()).coerceIn(1L, 30_000L)) { sampleTick.receive() }
         } finally { runCatching { alarms.cancel(tickIntent) } }
     }
     private val tunnelOwner = Any()
@@ -142,7 +148,6 @@ class TelemetryService : Service() {
     }
     private fun elapsed() = SystemClock.elapsedRealtime()
     private suspend fun updateQueueStatus() {
-        if (identity.profileCompanion) return
         val report = withContext(Dispatchers.IO) { identity.backlogReport() }
         status.value = status.value.copy(queuedFixes = report.getInt("queued_fixes"), droppedFixes = report.getLong("dropped_fixes"))
     }
@@ -224,6 +229,7 @@ class TelemetryService : Service() {
             else -> SharingReason.SYSTEM_RESTART
         })
         status.value = status.value.copy(running = true, connected = false, text = "Connecting to your household", nextRetryAt = null)
+        profileGpsSupported = identity.profileCompanion && runCatching { identity.profileGpsSupported }.getOrDefault(false)
         // Anything that changed while Bungee was not running is recorded now, without a claimed time.
         scope.launch(Dispatchers.IO) { recordDeviceState(live = false, sharing = true) }
         // A GPS wait or photo upload must not hold up an emergency stop.
@@ -243,29 +249,36 @@ class TelemetryService : Service() {
             }
         }
         // Sampling is independent: a long network timeout/backoff cannot suspend the GPS trail.
-        sampler = if (identity.profileCompanion) null else scope.launch {
+        sampler = scope.launch {
             while (isActive && !LocalSafety.isStopped(this@TelemetryService) && !ManagementAgent.blocksPersonalOperation(this@TelemetryService)) {
                 val haste = identity.allowCommands && identity.state("management").let { it.optBoolean("lost_mode_active") && it.optBoolean("haste") }
                 val cycleStart = elapsed()
                 val spacing = if (haste) 10_000L else 60_000L
+                // Android delivers GPS only to the foreground user. On a phone with sandbox profiles the active
+                // profile's installation collects the fixes; a background installation waits for its user to return
+                // instead of counting the silence as missed satellites.
+                val collecting = ProfileGps.collects(identity.profileWorkflow, identity.profileCompanion, profileGpsSupported, ArmedCameraService.isForegroundUser(this@TelemetryService))
                 try {
                     updateLocationStatus()
                     withContext(Dispatchers.IO) { recordDeviceState(live = true, sharing = true) }
-                    val trace = AttemptTrace()
-                    val fix = freshObservation(mode = if (haste) "haste" else "passive", trace = trace)
-                    val wall = System.currentTimeMillis() / 1000
-                    if (fix != null) {
-                        val gap = gpsHealth.gapSeconds(wall)
-                        withContext(Dispatchers.IO) { identity.queueLocation(fix.point, fix.stamp, fix.epoch) }
-                        if (gpsHealth.fix(wall)) withContext(Dispatchers.IO) { recordGpsGap(restored = true, wall = wall, gapSeconds = gap) }
-                    } else if (trace.listened) {
-                        // The phone really waited for satellites and none produced a usable fix.
-                        if (gpsHealth.miss(wall)) withContext(Dispatchers.IO) { recordGpsGap(restored = false, wall = wall, gapSeconds = null) }
+                    if (collecting) {
+                        val trace = AttemptTrace()
+                        val fix = freshObservation(mode = if (haste) "haste" else "passive", trace = trace)
+                        val wall = System.currentTimeMillis() / 1000
+                        // GPS gap events stay with the main installation's phone-wide device events.
+                        if (fix != null) {
+                            val gap = gpsHealth.gapSeconds(wall)
+                            withContext(Dispatchers.IO) { identity.queueLocation(fix.point, fix.stamp, fix.epoch) }
+                            if (gpsHealth.fix(wall) && !identity.profileCompanion) withContext(Dispatchers.IO) { recordGpsGap(restored = true, wall = wall, gapSeconds = gap) }
+                        } else if (trace.listened) {
+                            // The phone really waited for satellites and none produced a usable fix.
+                            if (gpsHealth.miss(wall) && !identity.profileCompanion) withContext(Dispatchers.IO) { recordGpsGap(restored = false, wall = wall, gapSeconds = null) }
+                        }
                     }
                     updateQueueStatus()
                 } catch (e: CancellationException) { throw e }
                 catch (_: Exception) { status.value = status.value.copy(text = "GPS queue unavailable · check local storage") }
-                sleepUntil(cycleStart + if (haste) spacing else gpsHealth.spacingMillis(spacing))
+                sleepUntil(cycleStart + if (haste || !collecting) spacing else gpsHealth.spacingMillis(spacing))
             }
         }
         worker = scope.launch {
@@ -310,6 +323,14 @@ class TelemetryService : Service() {
                     val polled = try { withContext(Dispatchers.IO) { api.request("/v1/commands") }.also { if (!identity.profileCompanion) ConnectionHealth.success(elapsed()-probeStarted) } } catch (e: Exception) { if (!identity.profileCompanion) ConnectionHealth.failed(); throw e }
                     status.value = status.value.copy(connected = true)
                     profileFocusSupported = polled.optBoolean("profile_focus_supported")
+                    if (identity.profileCompanion) {
+                        val gpsSupported = polled.optBoolean("profile_gps_supported")
+                        if (gpsSupported != profileGpsSupported) {
+                            profileGpsSupported = gpsSupported
+                            withContext(Dispatchers.IO) { runCatching { identity.profileGpsSupported = gpsSupported } }
+                            if (gpsSupported) { resample.set(true); sampleTick.trySend(Unit) }
+                        }
+                    }
                     diagnosticsSupported = polled.optBoolean("diagnostics_supported") && (!identity.profileCompanion || profileFocusSupported)
                     withContext(Dispatchers.IO) { identity.reconcileGpsEpoch(polled.getString("gps_epoch")) }
                     polled.optString("photo_epoch").takeIf { it.isNotEmpty() }?.let { epoch -> withContext(Dispatchers.IO) { identity.reconcilePhotoEpoch(epoch) } }
@@ -363,10 +384,14 @@ class TelemetryService : Service() {
                         moreQueued = drainBacklog(api, retry, deadline)
                         advertised = capabilitiesNow
                         nextTelemetry = elapsed() + if (identity.state("management").optBoolean("lost_mode_active")) 30_000 else 60_000
+                    } else if (identity.profileCompanion && profileGpsSupported && identity.allowLocate && elapsed() < deadline) {
+                        // A linked profile sends only the fixes it collected while active; they join the phone's history.
+                        updateQueueStatus()
+                        if (status.value.queuedFixes > 0) moreQueued = drainBacklog(api, retry, deadline)
                     }
                     retry.succeeded(elapsed(), moreQueued)
                     updateQueueStatus()
-                    status.value = status.value.copy(running = true, connected = true, text = if (identity.profileCompanion) "Profile connected · photos and messages" else if (status.value.queuedFixes > 0) "Connected · sending saved GPS in bounded batches" else "Connected to your household", nextRetryAt = null)
+                    status.value = status.value.copy(running = true, connected = true, text = if (identity.profileCompanion) (if (status.value.queuedFixes > 0) "Profile connected · sending saved GPS" else if (profileGpsSupported && identity.allowLocate) "Profile connected · photos, messages and GPS while this profile is active" else "Profile connected · photos and messages") else if (status.value.queuedFixes > 0) "Connected · sending saved GPS in bounded batches" else "Connected to your household", nextRetryAt = null)
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) {
                     retry.failed(elapsed(), e is HomeApiException && e.status == 401)
@@ -385,7 +410,7 @@ class TelemetryService : Service() {
         val pause = PendingIntent.getService(this, 1, Intent(this, TelemetryService::class.java).setAction("STOP"), PendingIntent.FLAG_IMMUTABLE)
         val hush = PendingIntent.getService(this, 2, Intent(this, TelemetryService::class.java).setAction("STOP_RING"), PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, "sharing").setSilent(true).setOnlyAlertOnce(true).setSmallIcon(R.drawable.ic_bungee).setContentTitle("Bungee sharing is active")
-            .setContentText(if (identity.profileCompanion) "Profile photos and recovery messages" else if (locationForeground) "GPS fixes queue locally until home is reachable" else "Connection active · open Bungee to resume GPS")
+            .setContentText(if (identity.profileCompanion) (if (locationForeground) "Profile photos, messages and GPS while this profile is active" else "Profile photos and recovery messages") else if (locationForeground) "GPS fixes queue locally until home is reachable" else "Connection active · open Bungee to resume GPS")
             .setContentIntent(open).setOngoing(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .addAction(NotificationCompat.Action.Builder(0, "Stop sharing", pause).setAuthenticationRequired(true).build())
             .addAction(NotificationCompat.Action.Builder(0, "Stop alarm", hush).setAuthenticationRequired(true).build()).build()
@@ -592,6 +617,7 @@ class TelemetryService : Service() {
                         }
                     }
                     "locate", "best_guess" -> {
+                        check(!identity.profileWorkflow || ArmedCameraService.isForegroundUser(this)) { ProfileGps.BACKGROUND_PROFILE }
                         val previousLocationType = locationForeground
                         try {
                             if (!locationForeground) {
@@ -666,7 +692,8 @@ class TelemetryService : Service() {
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            receipt.put("status", "failed").put("result", if (kind == "take_picture" || kind == "diagnostics") (e.message ?: "Device could not complete this command").take(240) else "Device could not complete this command")
+            val explained = kind == "take_picture" || kind == "diagnostics" || (kind == "locate" || kind == "best_guess") && (e is IllegalStateException || e is HomeApiException)
+            receipt.put("status", "failed").put("result", if (explained) (e.message ?: "Device could not complete this command").take(240) else "Device could not complete this command")
         }
         withContext(Dispatchers.IO) { identity.saveResult(id, receipt, expires) }
         sendReceipt(api, receipt)
@@ -727,12 +754,15 @@ class TelemetryService : Service() {
             if (identity.allowCommands) {
                 if (ArmedCameraService.canTakePicture()) add("take_picture")
                 if (activeService?.diagnosticsSupported == true) add("diagnostics")
+                val canLocate = hasLocation(context) && (activeService?.locationForeground == true || hasBackgroundLocation(context))
                 if (identity.profileCompanion) {
                     add("stop_all")
                     if (Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) addAll(listOf("message", "clear_message"))
+                    // An older server rejects a linked profile that claims location requests.
+                    if (canLocate && activeService?.profileGpsSupported == true) addAll(listOf("locate", "best_guess"))
                     return@buildList
                 }
-                if (hasLocation(context) && (activeService?.locationForeground == true || hasBackgroundLocation(context))) addAll(listOf("locate", "best_guess"))
+                if (canLocate) addAll(listOf("locate", "best_guess"))
                 addAll(listOf("ring", "stop_ringing", "stop_all"))
                 if (RecoveryAlarm.flashCamera(context) != null) addAll(listOf("flash", "ring_flash"))
                 if (Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) addAll(listOf("message", "clear_message"))

@@ -25,36 +25,40 @@ object PhoneDiagnostics {
             add(label, if (available) pass else help, if (available) "ok" else "attention")
         }
         val location = context.getSystemService(LocationManager::class.java)
+        val foreground = ArmedCameraService.isForegroundUser(context)
+        // Android reports the satellite provider only to the foreground user.
+        val collects = !identity.profileWorkflow || foreground
         val gps = location.isProviderEnabled(LocationManager.GPS_PROVIDER)
         val network = location.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
         val locationEnabled = location.isLocationEnabled
         add("Android location services",
-            if (locationEnabled) "On. Satellite provider: ${if (gps) "enabled" else "unavailable"}. Network provider: ${if (network) "enabled" else "unavailable"}."
-            else "Off. Turn on Location in Android Settings before requesting a GPS fix.",
-            if (locationEnabled && gps) "ok" else "attention")
-        if (identity.profileCompanion) {
-            add("Android profile", if (ArmedCameraService.isForegroundUser(context)) "This linked profile is in the foreground." else "This linked profile is in the background.")
-            add("GPS sharing", "Check the main installation for its location permissions, GPS sharing and saved fixes.")
+            if (!locationEnabled) "Off. Turn on Location in Android Settings before requesting a GPS fix."
+            else if (!collects) "On in this profile. Android reports satellite status only to the active profile."
+            else "On. Satellite provider: ${if (gps) "enabled" else "unavailable"}. Network provider: ${if (network) "enabled" else "unavailable"}.",
+            if (locationEnabled && (gps || !collects)) "ok" else "attention")
+        if (identity.profileWorkflow) {
+            val role = if (identity.profileCompanion) "linked" else "main"
+            add("Android profile", if (foreground) "This $role profile is in the foreground and collects the phone’s GPS."
+                else "This $role profile is in the background. Android gives GPS only to the active profile, whose Bungee installation collects the fixes.")
+        }
+        val precise = TelemetryService.hasLocation(context)
+        val approximate = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        check("Bungee location access", precise, "Precise location is granted.",
+            if (approximate) "Only approximate location is granted. Enable precise location in Bungee’s Android permissions."
+            else "Location permission is denied. Grant precise location in Bungee’s Android permissions.")
+        val background = TelemetryService.hasBackgroundLocation(context)
+        check("Background GPS", background, "Location is allowed all the time.",
+            if (locationForeground) "Bungee is using the foreground location service. Grant Allow all the time so GPS can resume after a restart."
+            else "Background location is unavailable. Grant Allow all the time for temporary GPS while Bungee is in the background.")
+        add("Automatic GPS sharing", if (identity.allowLocate) "Enabled on the phone." else "Off on the phone. Approved temporary GPS can still work with the required Android access.")
+        val delivery = runCatching { identity.backlogReport() }.getOrNull()
+        if (delivery == null) {
+            add("Saved GPS delivery", "The local GPS queue could not be read. Check Bungee’s storage on the phone.", "attention")
         } else {
-            val precise = TelemetryService.hasLocation(context)
-            val approximate = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-            check("Bungee location access", precise, "Precise location is granted.",
-                if (approximate) "Only approximate location is granted. Enable precise location in Bungee’s Android permissions."
-                else "Location permission is denied. Grant precise location in Bungee’s Android permissions.")
-            val background = TelemetryService.hasBackgroundLocation(context)
-            check("Background GPS", background, "Location is allowed all the time.",
-                if (locationForeground) "Bungee is using the foreground location service. Grant Allow all the time so GPS can resume after a restart."
-                else "Background location is unavailable. Grant Allow all the time for temporary GPS while Bungee is in the background.")
-            add("Automatic GPS sharing", if (identity.allowLocate) "Enabled on the phone." else "Off on the phone. Approved temporary GPS can still work with the required Android access.")
-            val delivery = runCatching { identity.backlogReport() }.getOrNull()
-            if (delivery == null) {
-                add("Saved GPS delivery", "The local GPS queue could not be read. Check Bungee’s storage on the phone.", "attention")
-            } else {
-                val queued = delivery.optInt("queued_fixes")
-                val dropped = delivery.optLong("dropped_fixes")
-                add("Saved GPS delivery", "$queued fixes waiting on the phone. $dropped fixes discarded at local capacity.",
-                    if (dropped > 0) "attention" else "info")
-            }
+            val queued = delivery.optInt("queued_fixes")
+            val dropped = delivery.optLong("dropped_fixes")
+            add("Saved GPS delivery", "$queued fixes waiting on the phone. $dropped fixes discarded at local capacity.",
+                if (dropped > 0) "attention" else "info")
         }
 
         val connection = ConnectionHealth.report(context)

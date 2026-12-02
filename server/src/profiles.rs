@@ -9,7 +9,10 @@ pub const COMMANDS: &[&str] = &[
     "stop_all",
     "take_picture",
     "diagnostics",
+    "locate",
+    "best_guess",
 ];
+const LOCATION_ACTIONS: &[&str] = &["locate", "best_guess"];
 const PROFILE_ACTIONS: &[&str] = &["message", "clear_message", "take_picture", "diagnostics"];
 
 #[derive(serde::Serialize)]
@@ -74,6 +77,9 @@ pub fn command_target(
     kind: &str,
 ) -> ApiResult<(String, bool)> {
     let Some(selection) = selection else {
+        if LOCATION_ACTIONS.contains(&kind) {
+            return location_target(db, phone, kind);
+        }
         return Ok((phone, false));
     };
     if !PROFILE_ACTIONS.contains(&kind) {
@@ -123,6 +129,60 @@ pub fn command_target(
     Ok((selection.to_owned(), false))
 }
 
+/// Android delivers GPS only to the foreground user, so the main installation cannot take a fix
+/// while another profile is active. A phone-level location request then goes to that active
+/// companion when it reports GPS support, and the phone rechecks foreground before collecting.
+fn location_target(db: &Connection, phone: String, kind: &str) -> ApiResult<(String, bool)> {
+    let multi = db
+        .query_row(
+            "SELECT profiles_enabled FROM devices WHERE id=? AND primary_device_id IS NULL AND revoked=0",
+            [&phone],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()?
+        .unwrap_or(false);
+    if !multi {
+        return Ok((phone, false));
+    }
+    if let Focus::Active {
+        id,
+        since_ms: Some(_),
+    } = focus(db, &phone, now())?
+        && id != phone
+    {
+        let capable: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND primary_device_id=?2 AND revoked=0
+             AND public_key IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(capabilities) WHERE value=?3))",
+            params![id, phone, kind],
+            |row| row.get(0),
+        )?;
+        if capable {
+            return Ok((id, true));
+        }
+    }
+    Ok((phone, false))
+}
+
+/// GPS history belongs to the phone: a companion's fixes extend its main installation's history
+/// and share its erase generation, so one erase also discards fixes queued in every profile.
+pub fn gps_owner(db: &Connection, id: &str) -> rusqlite::Result<Option<String>> {
+    db.query_row(
+        "SELECT COALESCE(primary_device_id,id) FROM devices WHERE id=? AND revoked=0",
+        [id],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+pub fn gps_epoch(db: &Connection, id: &str) -> rusqlite::Result<String> {
+    db.query_row(
+        "SELECT owner.gps_epoch FROM devices member JOIN devices owner ON owner.id=COALESCE(member.primary_device_id,member.id)
+         WHERE member.id=? AND member.revoked=0",
+        [id],
+        |row| row.get(0),
+    )
+}
+
 pub fn companion(db: &Connection, id: &str) -> rusqlite::Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM devices WHERE id=? AND primary_device_id IS NOT NULL)",
@@ -135,7 +195,7 @@ pub fn require_primary(db: &Connection, id: &str) -> ApiResult<()> {
     if companion(db, id)? {
         return Err(Error(
             StatusCode::FORBIDDEN,
-            "Profile companions do not send device telemetry or control shared hardware",
+            "Profile companions do not control phone-wide policy",
         ));
     }
     Ok(())

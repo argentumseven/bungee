@@ -65,6 +65,17 @@ test('one phone view supports profile pairing, verified focus, diagnostics, manu
  assert.equal(await page.locator('.nav-phones button').count(),1,'one physical phone');
  await shot('phone-overview');
 
+ // Android gives GPS only to the active user, so a location request follows Sandbox while it collects GPS.
+ await syncProfile(sandbox,{foreground_user:true,foreground_since_ms:sandboxStart,app_version_code:42,recovery_consent:true,profile_capabilities:['message','clear_message','stop_all','locate','best_guess'],camera:camera()});
+ await refresh();
+ const refreshLocation=page.getByRole('button',{name:/^Refresh location/});
+ await refreshLocation.getByText(/uses Sandbox, the active profile/).waitFor();
+ await refreshLocation.click();
+ await page.getByRole('status').filter({hasText:'Command queued for Sandbox'}).waitFor();
+ const located=(await (await sandbox.request('/v1/commands',{})).json()).commands;
+ assert.deepEqual(located.map(c=>[c.kind,c.payload.require_foreground]),[['locate',true]]);
+ assert.equal((await sandbox.request('/v1/ack',{id:located[0].id,status:'failed',result:'No timely, authorized location fix available',attempted_at:Math.floor(Date.now()/1000)})).status,200);
+
  // Work's newer Android foreground transition wins even when Sandbox still reports
  // its earlier claim and the main installation polls more recently.
  await syncProfile(work,{foreground_user:true,foreground_since_ms:workStart,app_version_code:40,recovery_consent:false,diagnostics_ready:false,profile_capabilities:[]});

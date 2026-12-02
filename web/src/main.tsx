@@ -209,6 +209,10 @@ function App() {
     : target.management?.app_version_code != null && target.management.app_version_code < releaseCode
       ? `Install Bungee ${releaseVersion} in this Android profile to use diagnostics.`
       : "Diagnostics readiness has not been reported. Open Bungee in this profile and let it connect.";
+  // Android gives GPS only to the foreground user: while a linked profile that collects GPS is active, the server
+  // sends phone-level location requests there instead of to the backgrounded main installation.
+  const locationProfile = mainInBackground && activeProfile && activeProfile.id !== device?.id ? activeProfile : undefined;
+  const locationReady = (kind: string) => !!device?.enrolled && (locationProfile?.capabilities.includes(kind) || device.capabilities.includes(kind));
   const profileCommandReady = (kind: string) => kind === "take_picture" ? !!picture.target
     : !!target?.enrolled && !automaticLegacy && target.capabilities.includes(kind);
   const pendingDiagnostics = !!target && commands.some(c => c.device_id === target.id && c.kind === "diagnostics" && ["pending", "delivered"].includes(c.status));
@@ -350,7 +354,7 @@ function App() {
       const destination = profileName(device, queued.device_id) ?? device.name;
       if (kind === "diagnostics") setDiagnosticsRequest({ ...queued, phoneId: device.id, deviceId: queued.device_id, profileName: destination, created: queued.expires - 300 });
       else if (kind === "take_picture") setToast(`Picture requested in ${destination}. Check Recent commands for its response.`);
-      else setToast(scoped && device.profiles_enabled ? `Command queued for ${destination}.` : "Command queued. Check Recent commands for the phone’s response.");
+      else setToast((scoped || queued.device_id !== device.id) && device.profiles_enabled ? `Command queued for ${destination}.` : "Command queued. Check Recent commands for the phone’s response.");
       setModal(null);
       setMessage("");
       await load();
@@ -724,7 +728,7 @@ function App() {
                         {selectedProfileId && !manualProfile && <option value={selectedProfileId} disabled>Selected profile disconnected</option>}
                         {profiles.filter(p => p.enrolled).map(p => <option key={p.id} value={p.id}>{profileName(device, p.id)}{p.id === device.id ? " · Main" : ""}</option>)}
                       </select>
-                      <p>{targetName ? `${targetName} receives pictures, messages and diagnostics.` : focusHelp} Shared controls use the main installation.</p>
+                      <p>{targetName ? `${targetName} receives pictures, messages and diagnostics.` : focusHelp} Location requests use the active profile when it shares GPS; other shared controls use the main installation.</p>
                     </div>}
                     <div className="actions-grid">
                       {[
@@ -763,8 +767,11 @@ function App() {
                           icon: LockKeyhole,
                         },
                       ].map(({ kind, name, desc: baseDesc, icon: Icon }) => {
-                        const desc = mainInBackground && ["locate", "best_guess", "ring", "ring_flash", "flash", "lock"].includes(kind)
-                          ? `${baseDesc} · ${device.main_profile_name || "Main profile"} is in the background; Android may block or mute this`
+                        const viaProfile = ["locate", "best_guess"].includes(kind) && locationProfile?.capabilities.includes(kind);
+                        const desc = viaProfile
+                          ? `${baseDesc} · uses ${profileName(device, locationProfile!.id)}, the active profile`
+                          : mainInBackground && ["locate", "best_guess", "ring", "ring_flash", "flash", "lock"].includes(kind)
+                          ? `${baseDesc} · ${device.main_profile_name || "Main profile"} is in the background; Android ${["locate", "best_guess"].includes(kind) ? "gives GPS only to the active profile. Allow location in Bungee there" : "may block or mute this"}`
                           : baseDesc;
                         return (
                         <button
@@ -774,7 +781,7 @@ function App() {
                             busy ||
                             !device?.enrolled ||
                             (kind === "diagnostics" && pendingDiagnostics) ||
-                            (PROFILE_COMMANDS.includes(kind) ? !profileCommandReady(kind) : !device.capabilities.includes(kind))
+                            (PROFILE_COMMANDS.includes(kind) ? !profileCommandReady(kind) : ["locate", "best_guess"].includes(kind) ? !locationReady(kind) : !device.capabilities.includes(kind))
                           }
                           onClick={() =>
                             kind === "message" ? setModal("message") : send(kind)

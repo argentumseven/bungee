@@ -2,9 +2,12 @@ package org.bungee.app
 
 import org.json.JSONObject
 
-/** A linked installation handles only actions and camera events in its Android user. */
+/**
+ * A linked installation handles actions, camera events and GPS in its own Android user. Android gives
+ * GPS only to the foreground user, so while this profile is active it supplies the phone's fixes.
+ */
 object ProfileCompanionPolicy {
-    val commands = setOf("message", "clear_message", "stop_all", "take_picture", "diagnostics")
+    val commands = setOf("message", "clear_message", "stop_all", "take_picture", "diagnostics", "locate", "best_guess")
     fun isCompanion(bundle: JSONObject): Boolean {
         if (bundle.isNull("profile")) return false
         val profile = bundle.getJSONObject("profile")
@@ -15,4 +18,14 @@ object ProfileCompanionPolicy {
         return companion
     }
     fun permits(companion: Boolean, command: String) = !companion || command in commands
+}
+
+/** Android gives GPS only to the foreground Android user, so on a multi-profile phone only the active installation collects. */
+object ProfileGps {
+    const val BACKGROUND_PROFILE = "This Android profile is in the background. Android gives GPS only to the active profile; open Bungee there and allow location to collect fixes."
+    fun collects(profileWorkflow: Boolean, companion: Boolean, serverAcceptsProfileGps: Boolean, foregroundUser: Boolean) = when {
+        !profileWorkflow -> true
+        !foregroundUser -> false
+        else -> !companion || serverAcceptsProfileGps
+    }
 }

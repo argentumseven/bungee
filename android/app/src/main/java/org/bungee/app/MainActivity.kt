@@ -76,7 +76,7 @@ class MainActivity : FragmentActivity() {
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         runCatching { ContextCompat.startForegroundService(this, Intent(this, TelemetryService::class.java).setAction("USER_START")) }
             .onFailure { SharingHistory.record(this, SharingReason.START_RESTRICTED); error = "Android did not allow sharing to start. Keep Bungee open and try again." }
-        if (!identity.profileCompanion && !TelemetryService.hasLocation(this)) error = "GPS permission was not granted. The connection and approved recovery controls can still work."
+        if ((!identity.profileCompanion || identity.allowLocate) && !TelemetryService.hasLocation(this)) error = if (identity.profileCompanion) "GPS permission was not granted in this profile. While it is the active profile, the phone’s location cannot be collected." else "GPS permission was not granted. The connection and approved recovery controls can still work."
     }
     private val scan = registerForActivityResult(ScanContract()) { result -> result.contents?.let { pairingText = it; showPairing = true } }
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -210,7 +210,8 @@ class MainActivity : FragmentActivity() {
     private fun startSharing() {
         if (LocalSafety.isStopped(this) || ManagementAgent.blocksPersonalOperation(this)) { error = "Open Pairing & recovery before restarting. Resolve any Android device/profile ownership there first."; return }
         val needed = mutableListOf<String>()
-        if (!identity.profileCompanion) needed.addAll(listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+        // Android gives GPS only to the foreground user, so a linked profile needs its own location access.
+        needed.addAll(listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
         if (Build.VERSION.SDK_INT >= 33) needed.add(Manifest.permission.POST_NOTIFICATIONS)
         permissions.launch(needed.toTypedArray())
     }
@@ -253,7 +254,7 @@ class MainActivity : FragmentActivity() {
             }
             Text("SELF-HOSTED DEVICE FINDER", letterSpacing = 2.sp, fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
             Text(if (enrolled && identity.profileCompanion) "Profile companion" else if (enrolled && identity.profileWorkflow) "Main profile" else if (enrolled) "This phone" else "Pair with your\nhome server", fontSize = 30.sp, lineHeight = 37.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
-            Text(if (enrolled && identity.profileCompanion) "Linked to ${identity.primaryName ?: "your primary phone"}. Photos and recovery messages stay in this profile; phone status comes from the main installation." else if (enrolled && identity.profileWorkflow) "${JSONObject(identity.bundle!!).getJSONObject("profile").optString("profile_name", "Main")} supplies phone-wide status and shared recovery controls. Companion profiles handle their own photos and messages." else if (enrolled) "Location sharing and recovery settings for this phone." else "Connect to a Bungee server to share location\nand receive recovery commands.", fontSize = 12.sp, lineHeight = 21.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 13.dp, bottom = 26.dp))
+            Text(if (enrolled && identity.profileCompanion) "Linked to ${identity.primaryName ?: "your primary phone"}. Photos and recovery messages stay in this profile. While this profile is active it collects the phone’s GPS, because Android gives location only to the active profile; battery and network status come from the main installation." else if (enrolled && identity.profileWorkflow) "${JSONObject(identity.bundle!!).getJSONObject("profile").optString("profile_name", "Main")} supplies phone-wide status and shared recovery controls. Companion profiles handle their own photos and messages." else if (enrolled) "Location sharing and recovery settings for this phone." else "Connect to a Bungee server to share location\nand receive recovery commands.", fontSize = 12.sp, lineHeight = 21.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 13.dp, bottom = 26.dp))
             OutlinedButton(onClick = { openRecovery() }, modifier=Modifier.fillMaxWidth().padding(bottom=18.dp)) { Text("Pairing & recovery") }
             if (!enrolled) {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(20.dp)) {
@@ -282,7 +283,7 @@ class MainActivity : FragmentActivity() {
                         HorizontalDivider(Modifier.padding(vertical = 20.dp), color = MaterialTheme.colorScheme.outlineVariant)
                         Row { Icon(Icons.Outlined.VpnLock, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(17.dp)); Text("  Bungee traffic uses WireGuard to your server.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         Text("Bungee’s app-contained connection leaves Android’s VPN slot free for your other VPN. That VPN may still filter Bungee’s UDP connection.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 10.dp))
-                        if (!identity.profileCompanion) {
+                        if (identity.profileCompanion) Text("GPS collected here joins ${identity.primaryName ?: "the phone"}’s one location history. Android gives location only to the active profile, so this profile collects while it is in use and the main profile collects otherwise.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 10.dp))
                         Text("Queued GPS fixes: ${status.queuedFixes} · dropped at capacity: ${status.droppedFixes}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, modifier = Modifier.padding(top = 10.dp))
                         Text(when (status.gpsAccess) {
                             "foreground" -> "GPS active while the location service continues. Allow background location for restart recovery."
@@ -298,7 +299,6 @@ class MainActivity : FragmentActivity() {
                         }
                         if (status.running && status.airplane) Text("Airplane mode is on. GPS fixes continue to be saved on this phone when Android provides them, and are sent to your server when a connection returns.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 8.dp))
                         if (status.running && status.gpsAccess !in listOf("foreground", "background", "disabled", "location_services_off")) TextButton(onClick = { startSharing() }) { Text("Resume GPS from this screen") }
-                        }
                         status.nextRetryAt?.let { Text("Next retry around ${java.text.DateFormat.getTimeInstance().format(java.util.Date(it))}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp) }
                         status.lastSent?.let { Text("Last check-in · ${java.text.DateFormat.getTimeInstance().format(java.util.Date(it))}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, modifier = Modifier.padding(top = 16.dp)) }
                         Button(onClick = {
@@ -391,8 +391,7 @@ class MainActivity : FragmentActivity() {
                 Text("SHARING AND PERMISSIONS", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 9.sp, letterSpacing = 1.8.sp, modifier = Modifier.padding(top = 30.dp, bottom = 15.dp))
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(17.dp)) {
                     Column(Modifier.padding(horizontal = 18.dp)) {
-                        if (!identity.profileCompanion) {
-                        SettingRow("Share GPS history", "Turning off cancels pending sends; already sent data stays at home until erased", locate) { value ->
+                        SettingRow("Share GPS history", if (identity.profileCompanion) "While this profile is active. Turning off cancels pending sends; already sent data stays at home until erased" else "Turning off cancels pending sends; already sent data stays at home until erased", locate) { value ->
                             scope.launch {
                                 runCatching { withContext(Dispatchers.IO) { identity.allowLocate = value } }
                                     .onSuccess { locate = value; SharingHistory.record(this@MainActivity, if (value) SharingReason.GPS_ON else SharingReason.GPS_OFF) }
@@ -400,8 +399,7 @@ class MainActivity : FragmentActivity() {
                             }
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        }
-                        SettingRow(if (identity.profileCompanion) "Profile recovery commands" else "Household commands", if (identity.profileCompanion) "Approve messages and diagnostics for this Android user. Camera protection has separate approval." else "Off until you approve sound, messages, fresh GPS & optional locking", commands) { enabled ->
+                        SettingRow(if (identity.profileCompanion) "Profile recovery commands" else "Household commands", if (identity.profileCompanion) "Approve messages, diagnostics and fresh GPS for this Android user. Camera protection has separate approval." else "Off until you approve sound, messages, fresh GPS & optional locking", commands) { enabled ->
                             if (enabled) showCommandConsent = true
                             else scope.launch {
                                 try {
@@ -539,7 +537,7 @@ class MainActivity : FragmentActivity() {
             Text("Version ${BuildConfig.VERSION_NAME} · no Google Play services required", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 9.sp, modifier = Modifier.padding(bottom = 22.dp))
         }
         if (showCommandConsent) AlertDialog(onDismissRequest = { showCommandConsent = false }, title = { Text("Allow household recovery commands?") }, text = {
-            Text(if (identity.profileCompanion) "The server administrator can show and clear recovery notifications and check readiness in this Android profile. Diagnostics report settings without collecting a position or photo. Phone-wide actions and device telemetry remain with the main installation. Camera protection requires separate local approval. While its camera is ready, the administrator can also request a front-camera picture in this profile from the web GUI. Turn messages off here or stop this profile companion through local recovery." else "The server administrator can request a fresh GPS fix, play or stop an alarm, show or clear a recovery notification, and check phone readiness. Diagnostics report location settings, network health, storage, power and recovery permissions without collecting a location or photo. Screen locking also needs removable Android device administration. When theft photos are enabled locally and the camera is ready, the administrator can also request a front-camera picture from the web GUI.\n\nEnabling commands can apply an existing lost-mode request. Automatic GPS sharing has separate consent. Approved recovery commands can request a temporary GPS fix while automatic sharing is off, with Android location permission. Turn commands off here, or stop Bungee through local recovery or Android Settings.")
+            Text(if (identity.profileCompanion) "The server administrator can show and clear recovery notifications, check readiness and, while this profile is the active Android user, request a fresh GPS fix in this Android profile. Diagnostics report settings without collecting a position or photo. Sound, flash, locking, battery and network status remain with the main installation. Camera protection requires separate local approval. While its camera is ready, the administrator can also request a front-camera picture in this profile from the web GUI. Turn messages off here or stop this profile companion through local recovery." else "The server administrator can request a fresh GPS fix, play or stop an alarm, show or clear a recovery notification, and check phone readiness. Diagnostics report location settings, network health, storage, power and recovery permissions without collecting a location or photo. Screen locking also needs removable Android device administration. When theft photos are enabled locally and the camera is ready, the administrator can also request a front-camera picture from the web GUI.\n\nEnabling commands can apply an existing lost-mode request. Automatic GPS sharing has separate consent. Approved recovery commands can request a temporary GPS fix while automatic sharing is off, with Android location permission. Turn commands off here, or stop Bungee through local recovery or Android Settings.")
         }, confirmButton = { TextButton(onClick = {
             showCommandConsent = false
             unlock {
@@ -580,7 +578,7 @@ class MainActivity : FragmentActivity() {
             }
         }, confirmButton = {})
         if (showPairing) AlertDialog(onDismissRequest = { if (!busy) showPairing = false }, title = { Text("Pair with your server") }, text = {
-            Column { Text(if (runCatching { ProfileCompanionPolicy.isCompanion(JSONObject(pairingText)) }.getOrDefault(false)) "This invitation links this Android profile to an existing phone. The main installation supplies phone status, GPS, battery and network history. This companion receives profile recovery messages and can upload locally approved theft photos. Camera protection and messages need separate approval here, after this user’s first unlock." else "Pairing connects this phone to the selected server. When sharing is active, location and battery reports go to that server. GPS history stays there until erased or the device is revoked. Up to 10,080 unsent GPS fixes are encrypted on this phone. Recovery commands stay off until you approve them separately.", fontSize = 12.sp, lineHeight = 20.sp); OutlinedTextField(value = pairingText, onValueChange = { pairingText = it }, label = { Text("Enrollment invitation") }, modifier = Modifier.fillMaxWidth().padding(top = 16.dp), minLines = 4); error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 11.sp) } }
+            Column { Text(if (runCatching { ProfileCompanionPolicy.isCompanion(JSONObject(pairingText)) }.getOrDefault(false)) "This invitation links this Android profile to an existing phone. The main installation supplies phone status, battery and network history. Android gives GPS only to the active profile, so while this profile is in use it adds its GPS fixes to the phone’s one location history. This companion also receives profile recovery messages and can upload locally approved theft photos. Camera protection and messages need separate approval here, after this user’s first unlock." else "Pairing connects this phone to the selected server. When sharing is active, location and battery reports go to that server. GPS history stays there until erased or the device is revoked. Up to 10,080 unsent GPS fixes are encrypted on this phone. Recovery commands stay off until you approve them separately.", fontSize = 12.sp, lineHeight = 20.sp); OutlinedTextField(value = pairingText, onValueChange = { pairingText = it }, label = { Text("Enrollment invitation") }, modifier = Modifier.fillMaxWidth().padding(top = 16.dp), minLines = 4); error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 11.sp) } }
         }, confirmButton = { TextButton(onClick = { pair(pairingText) }, enabled = !busy) { Text("Agree & pair") } }, dismissButton = { TextButton(onClick = { showPairing = false }, enabled = !busy) { Text("Cancel") } })
 
     }

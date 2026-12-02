@@ -329,6 +329,8 @@ pub async fn enroll(
         ],
     )?;
     tx.execute("DELETE FROM enrollments WHERE device_id=?", [&id])?;
+    // A companion queues GPS under its phone's erase generation, not its own.
+    let gps_epoch = crate::profiles::gps_epoch(&tx, &id)?;
     store::audit(
         &tx,
         "device.enrolled",
@@ -384,7 +386,6 @@ pub async fn telemetry(
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
     let id = verify_device(&app, &headers, "/v1/telemetry", &body)?;
-    crate::profiles::require_primary(&app.db.lock().unwrap(), &id)?;
     let input: Telemetry = serde_json::from_slice(&body).map_err(|_| bad("Invalid telemetry"))?;
     commit_telemetry(&app, &id, input, &headers)
 }
@@ -422,10 +423,18 @@ fn commit_telemetry(
     let mut db = app.db.lock().unwrap();
     let tx = db.transaction()?;
     crate::runtime::fence(&tx, id, headers)?;
+    // Android delivers GPS only to the foreground user. While a linked profile is active its
+    // installation collects the fixes, and they extend the phone's one GPS history. A companion
+    // never reports battery, capabilities or check-ins for the phone.
+    let owner = crate::profiles::gps_owner(&tx, id)?.ok_or_else(denied)?;
+    let companion = owner != id;
+    if companion && input.recovery_photo.is_some() {
+        return Err(bad("Profile photos use the photo upload"));
+    }
     let (mut location, epoch): (Option<String>, String) = tx
         .query_row(
             "SELECT last_location,gps_epoch FROM devices WHERE id=? AND revoked=0",
-            [&id],
+            [&owner],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?
@@ -481,9 +490,9 @@ fn commit_telemetry(
     for fix in fixes.into_iter().filter(|_| gps_accepted) {
         // Keep backfilled points in history without moving the last-known point backwards.
         tx.execute("INSERT OR IGNORE INTO location_history(device_id,observed_at,received_at,latitude,longitude,accuracy,source,samples,system_vpn) VALUES(?,?,?,?,?,?,?,?,?)",
-            params![id,fix.observed_at,received,fix.latitude,fix.longitude,fix.accuracy,fix.source,fix.samples,fix.system_vpn])?;
+            params![owner,fix.observed_at,received,fix.latitude,fix.longitude,fix.accuracy,fix.source,fix.samples,fix.system_vpn])?;
         let matches: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM location_history WHERE device_id=? AND observed_at=? AND latitude=? AND longitude=? AND accuracy=?)",
-            params![id,fix.observed_at,fix.latitude,fix.longitude,fix.accuracy], |r| r.get(0))?;
+            params![owner,fix.observed_at,fix.latitude,fix.longitude,fix.accuracy], |r| r.get(0))?;
         if matches {
             accepted_observations.push(fix.observed_at);
         }
@@ -502,11 +511,17 @@ fn commit_telemetry(
             params![id, received - 60, input.battery, input.charging, input.device_owner],
             |r| r.get(0),
         )?;
-    if !repeated_check_in {
+    if !companion && !repeated_check_in {
         tx.execute("INSERT INTO state_history(device_id,received_at,battery,charging,device_owner) VALUES(?,?,?,?,?)",
             params![id,received,input.battery,input.charging,input.device_owner])?;
     }
-    tx.execute(
+    if companion {
+        tx.execute(
+            "UPDATE devices SET last_location=? WHERE id=? AND revoked=0",
+            params![location, owner],
+        )?;
+    } else {
+        tx.execute(
         "UPDATE devices SET telemetry=?,last_location=?,last_seen=?,capabilities=? WHERE id=? AND revoked=0",
         params![
             serde_json::to_string(&input).map_err(|_| bad("Invalid telemetry"))?,
@@ -516,6 +531,7 @@ fn commit_telemetry(
             id
         ],
     )?;
+    }
     // Locate expiry is a server commit-admission deadline, rechecked before commit.
     if let Some(command) = &input.locate_command {
         let live: bool = tx.query_row(
@@ -767,7 +783,8 @@ pub async fn poll(
         )?;
     }
     if crate::profiles::companion(&db, &id)? {
-        db.execute("UPDATE commands SET status='rejected',result='Not available to a profile companion' WHERE device_id=? AND kind NOT IN ('message','clear_message','stop_all','take_picture','diagnostics') AND status IN ('pending','delivered')", [&id])?;
+        db.execute("UPDATE commands SET status='rejected',result='Not available to a profile companion' WHERE device_id=? AND kind NOT IN (SELECT value FROM json_each(?)) AND status IN ('pending','delivered')",
+            params![id, serde_json::to_string(crate::profiles::COMMANDS).unwrap()])?;
     }
     db.execute("UPDATE commands SET status='rejected',result='Disabled by reversibility policy' WHERE device_id=? AND kind='reboot' AND status IN ('pending','delivered')", [&id])?;
     let mut q=db.prepare("SELECT id,kind,payload,expires FROM commands WHERE device_id=? AND status IN ('pending','delivered') AND expires>? AND (?=0 OR kind='stop_all') ORDER BY (kind='stop_all') DESC,created LIMIT 10")?;
@@ -777,13 +794,9 @@ pub async fn poll(
     }
     // Messages and command results are deleted after 24h; retain only bounded metadata in audit.
     db.execute("DELETE FROM commands WHERE created<?", [now() - 86400])?;
-    let epoch: String = db.query_row(
-        "SELECT gps_epoch FROM devices WHERE id=? AND revoked=0",
-        [&id],
-        |r| r.get(0),
-    )?;
+    let epoch = crate::profiles::gps_epoch(&db, &id)?;
     Ok(Json(
-        json!({"commands":list,"diagnostics_supported":true,"profile_focus_supported":true,"gps_epoch":epoch,"photo_epoch":db.query_row("SELECT photo_epoch FROM devices WHERE id=?",[&id],|r|r.get::<_,String>(0))?,"server_time":now()}),
+        json!({"commands":list,"diagnostics_supported":true,"profile_focus_supported":true,"profile_gps_supported":true,"gps_epoch":epoch,"photo_epoch":db.query_row("SELECT photo_epoch FROM devices WHERE id=?",[&id],|r|r.get::<_,String>(0))?,"server_time":now()}),
     ))
 }
 #[derive(Deserialize)]

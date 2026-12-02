@@ -28,7 +28,9 @@ object DeviceStateMonitor {
         return DeviceSnapshot(
             airplane = read { Settings.Global.getInt(context.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) != 0 },
             locationServices = read { checkNotNull(location).isLocationEnabled },
-            gpsProvider = read { checkNotNull(location).isProviderEnabled(LocationManager.GPS_PROVIDER) },
+            // Android reports the GPS provider disabled for every user except the foreground one. A profile
+            // switch is not a GPS change, so a background user's answer is treated as unknown.
+            gpsProvider = if (!ArmedCameraService.isForegroundUser(context)) null else read { checkNotNull(location).isProviderEnabled(LocationManager.GPS_PROVIDER) },
             fineLocation = TelemetryService.hasLocation(context),
             backgroundLocation = TelemetryService.hasBackgroundLocation(context),
             locked = read { context.getSystemService(KeyguardManager::class.java).isDeviceLocked },

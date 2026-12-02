@@ -2,6 +2,15 @@
 
 Versions come from [`release.json`](release.json). Published APK assets include `build.json` with the exact source commit, version code, SHA-256 and signing certificate. Update the server before the matching phone app.
 
+## 1.1.26 — Android code 42
+
+**Update the server first, then the APK in every Android profile.** A 1.1.26 companion collects GPS only after the server says it accepts profile GPS; with an older server it behaves like 1.1.25.
+
+- **GPS while a sandbox profile is active.** Android delivers location only to the Android user in the foreground, and companions were built never to collect GPS. While a sandbox or other secondary profile was in use, no installation could take a fix, and the dashboard kept showing the main profile's last position from before the switch. Now the installation in the active profile collects the phone's GPS: a companion queues its fixes encrypted on the phone and sends them into the phone's **one** GPS history, under the phone's erase generation. Companions still never report battery, capabilities or check-ins. Each companion asks for its own location permission and has its own **Share GPS history** switch. See [GPS while a profile is active](docs/PROFILE-COMPANIONS.md#gps-while-a-profile-is-active).
+- **Location requests follow the active profile.** **Refresh location** and **Best guess** go to the active companion when it reports GPS support, with a foreground recheck on the phone, and the button names the profile it will use. A main installation whose user is in the background now rejects a location request with an explanation instead of the misleading "No timely, authorized location fix available".
+- **No false GPS events on a profile switch.** A main installation in the background no longer listens for satellites it cannot receive, so it stops recording GPS gaps or "GPS provider off" device events whenever you switch profiles.
+- **Diagnostics.** Every profile reports its location services, location access, GPS sharing and saved-fix checks, and whether it is the profile collecting GPS.
+
 ## 1.1.25 — Android code 41
 
 **Phone app only.** The server is unchanged, so a 1.1.24 server works with a 1.1.25 phone and the reverse.

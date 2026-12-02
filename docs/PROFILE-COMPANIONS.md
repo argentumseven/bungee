@@ -1,6 +1,6 @@
 # One phone, multiple Android profiles
 
-Bungee keeps one physical phone in the dashboard. Its chosen **main profile** supplies GPS, battery, network history and shared controls such as sound and flashlight. Optional companions provide recovery messages and locally armed camera protection inside their own Android user. There is no second stream of phone telemetry.
+Bungee keeps one physical phone in the dashboard. Its chosen **main profile** supplies battery, network history and shared controls such as sound and flashlight. Optional companions provide recovery messages and locally armed camera protection inside their own Android user. Android gives GPS only to the Android user in the foreground, so from **1.1.26** the active profile's installation collects the phone's GPS and every profile adds to **one** GPS history (see [GPS while a profile is active](#gps-while-a-profile-is-active)). There is no second stream of battery or network telemetry.
 
 A normal phone needs no profile setup. Unpaired companions do not appear in its navigation, phone count or connection status. Screenshots below come from the actual dashboard with fabricated example data; they do not show a live household or private pairing invitation.
 
@@ -25,7 +25,7 @@ Use Bungee **1.1.18 or newer** in every installation participating in this workf
 1. Install the same official APK inside the secondary Android user. Open Bungee there and copy **that installation's public key**.
 2. In **Pairing & history**, choose **Add Android profile** for the phone (once profile mode is on, **Manage Android profiles** opens the same list). Under **Pair another Android profile**, enter its Android profile name and public key, then choose **Create profile invitation**.
 3. Scan or paste the invitation into Bungee in that user. Each invitation expires after ten minutes and is usable only with the approved public key.
-4. Start its connection and approve profile recovery commands (messages and diagnostics) locally. For theft photos, grant camera/notification permissions and removable device administration, arm protection there, and wait for Ready.
+4. Start its connection and allow **precise location** when Android asks (choose **Allow all the time** in Android's permission settings so GPS continues after a restart). Approve profile recovery commands (messages, diagnostics and fresh GPS requests) locally. For theft photos, grant camera/notification permissions and removable device administration, arm protection there, and wait for Ready.
 
 Before step 3 finishes, the invitation appears only in setup, explicitly marked pending. It does not create a connected profile or a sidebar entry. Canceling the invitation releases its slot.
 
@@ -42,7 +42,7 @@ After pairing, **Devices → phone name** shows one phone overview. Its **Androi
 | Header state | Meaning |
 | --- | --- |
 | Green **Connected** | The main installation has authenticated contact within 90 seconds. Check the separate received timestamps for the age of its telemetry. |
-| Amber **Profile connected** | A companion has recent authenticated contact, but the main installation does not. Saved GPS, battery and network status still come from the main and may be old. |
+| Amber **Profile connected** | A companion has recent authenticated contact, but the main installation does not. Battery and network status still come from the main and may be old. GPS is current only if the active companion is collecting it; check the fix's observed time. |
 | Grey **Offline** | No paired installation has recent contact. Saved information remains available. |
 | **Awaiting pairing** | The phone invitation has not been redeemed. It has no connected status yet. |
 
@@ -69,9 +69,22 @@ From **1.1.24** each installation reports, in its signed status, whether its And
 
 Detection is limited to what the installations report. A profile whose app is not running cannot announce that it became active, so a switch to it can look like **Focus unconfirmed**, and the previous profile can still look active for up to 90 seconds. These are signed software reports, not hardware attestation.
 
-Shared sound, flash and location requests stay on **Phone overview**, addressed to the main installation. Companions cannot claim those capabilities, upload phone telemetry, or create another GPS/battery/network history. The phone's combined photo album labels each image's source profile; a companion view shows only that profile's images.
+Shared sound, flash and lock requests stay on **Phone overview**, addressed to the main installation. Companions cannot claim those capabilities, upload battery or check-in telemetry, or create a separate GPS/battery/network history. The phone's combined photo album labels each image's source profile; a companion view shows only that profile's images.
 
-The main installation and several companions may legitimately remain connected together, and during an Android user switch two recent reports may both say foreground. Bungee resolves that only by the rules above. Foreground reports never replace main telemetry, and shared sound, flash and location requests stay with the main installation. A stale main report does not become current merely because a companion checked in.
+The main installation and several companions may legitimately remain connected together, and during an Android user switch two recent reports may both say foreground. Bungee resolves that only by the rules above. Foreground reports never replace main telemetry, and shared sound, flash and lock requests stay with the main installation. A stale main report does not become current merely because a companion checked in.
+
+### GPS while a profile is active
+
+Android delivers location only to the Android user in the foreground. While you use a sandbox profile, the main installation in the background receives no GPS fixes at all, so before 1.1.26 the dashboard kept showing the last fix the main profile took before the switch. From **1.1.26**:
+
+- Each installation collects GPS only while its own Android user is in the foreground. The main installation pauses sampling while another profile is active instead of recording that silence as missed satellites or as the GPS provider being switched off.
+- A companion queues its fixes encrypted on the phone and sends them to the server, which adds them to **the phone's one GPS history**. The newest fix from any profile becomes the phone's last-known location; a delayed older fix fills history without moving the position backwards. Companions never report battery, capabilities or check-ins for the phone.
+- A companion queues GPS under the phone's erase generation, so erasing the phone's GPS also discards fixes still waiting in every profile.
+- **Refresh location** and **Best guess** go to the active companion when the server judges it [active](#how-the-active-profile-is-decided) and it reports GPS support; the request carries a foreground requirement. Otherwise they go to the main installation, which rejects them with an explanation if its user is in the background. The button names the profile it will use.
+- Each companion needs its own Android location permission, **Share GPS history** switch and, for GPS after a restart, **Allow all the time**. Android's Location switch is also per user, so turn it on inside each profile.
+- An older server does not accept companion GPS; a 1.1.26 companion detects that and does not collect. Update the server first. Diagnostics from each profile now include its location checks and whether it is the profile collecting GPS.
+
+A profile whose Bungee app is not running cannot collect, and Android may stop background users entirely (GrapheneOS **End session**). Fixes are software reports, not hardware attestation.
 
 ## Duplicate and restart safeguards
 
@@ -98,9 +111,9 @@ The combined phone album obeys the same erasure generations as individual profil
 
 ## Multi-sandbox Android limits
 
-A companion has a small independent, app-contained connection for its own commands, photos, acknowledgements, updates and readiness. Android user isolation prevents another user from sharing the main process's in-memory transport. This connection leaves Android's system VPN slot available and sends no duplicate phone telemetry. Do not copy a main invitation or private keys into another Android user.
+A companion has a small independent, app-contained connection for its own commands, photos, acknowledgements, updates and readiness. Android user isolation prevents another user from sharing the main process's in-memory transport. This connection leaves Android's system VPN slot available and sends no duplicate battery or network telemetry; its GPS fixes extend the phone's single history. Do not copy a main invitation or private keys into another Android user.
 
-The companion omits GPS sharing and location permission requests. Its camera protection must be enabled locally in that sandbox. It cannot bypass Android's user boundaries, unlock another user, switch users, or guarantee that a notification or camera capture is permitted by the OS.
+The companion asks for its own location permission and has its own **Share GPS history** switch, because Android gives GPS only to the foreground user. Its camera protection must be enabled locally in that sandbox. It cannot bypass Android's user boundaries, unlock another user, switch users, or guarantee that a notification or camera capture is permitted by the OS.
 
 Protection starts after the named user's first unlock and depends on its running session. GrapheneOS **End session**, background-user limits, notification restrictions and camera policy can make it unavailable. Main-profile flashlight success does not establish that a secondary user's failed-PIN callbacks or front camera work.
 

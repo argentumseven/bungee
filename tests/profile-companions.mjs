@@ -19,8 +19,12 @@ test('one phone groups independent profile credentials and enforces the action-o
  assert.equal(list.devices.length,1);assert.equal(list.devices[0].id,main.id);
  assert.equal(list.devices[0].profiles.length,1);assert.equal(list.devices[0].profiles[0].id,profile.id);
  assert.notEqual(list.devices[0].address,list.devices[0].profiles[0].address);
- assert.deepEqual(list.devices[0].profiles[0].capabilities,['message','clear_message','stop_all']);
- assert.equal((await profile.request('/v1/telemetry',{battery:50,charging:false,capabilities:caps,device_owner:false,gps_epoch:profile.epoch,location:{latitude:12,longitude:34,accuracy:4,observed_at:Math.floor(Date.now()/1000)}})).status,403);
+ assert.deepEqual(list.devices[0].profiles[0].capabilities,['locate','message','clear_message','stop_all']);
+ // A companion's GPS joins the phone's history; its battery and capabilities never become phone telemetry.
+ assert.equal(profile.epoch,main.epoch,'a companion queues GPS under its phone erase generation');
+ assert.equal((await profile.request('/v1/telemetry',{battery:50,charging:false,capabilities:caps,device_owner:false,gps_epoch:profile.epoch,location:{latitude:12,longitude:34,accuracy:4,observed_at:Math.floor(Date.now()/1000)}})).status,200);
+ assert.deepEqual(f.sql('SELECT count(*) FROM location_history WHERE device_id=?',[main.id]),[[1]]);
+ assert.deepEqual(f.sql('SELECT telemetry,last_location FROM devices WHERE id=?',[profile.id]),[[null,null]]);
  assert.equal((await profile.request('/v1/sync',{report:{connection_health:{}}})).status,400);
  const camera={armed:true,pending:0,dropped:0,status:'Ready in Sandbox',failed_in_row:2,queued:[],reported_at:Math.floor(Date.now()/1000)};
  const status=await profile.request('/v1/sync',{report:{foreground_user:true,camera}});assert.equal(status.status,200);assert.equal((await status.json()).profile_companion,true);
@@ -137,4 +141,85 @@ test('simultaneously connected companions keep reports and messages separate fro
  const polled=await Promise.all([first.request('/v1/commands',{}).then(r=>r.json()),second.request('/v1/commands',{}).then(r=>r.json())]);
  assert.deepEqual(polled.map(r=>r.commands.map(c=>c.payload.message)),[['Sandbox only'],['Work only']]);
  assert.notEqual(polled[0].commands[0].id,polled[1].commands[0].id);
+});
+
+const fix=(at,extra={})=>({latitude:52.5+at%7/1000,longitude:13.4,accuracy:6,observed_at:at,...extra});
+const telemetry=(p,body)=>p.request('/v1/telemetry',{battery:77,charging:false,capabilities:['locate'],device_owner:false,gps_epoch:p.epoch,...body});
+
+test('an active companion continues the phone GPS trail under the phone erase generation',async t=>{
+ // Android gives GPS only to the foreground user; while Sandbox is active the main installation gets no fixes.
+ const f=await fixture(t),main=await phone(f,{profiles:true,capabilities:['locate','ring','stop_all']}),sandbox=await phone(f,{name:'Sandbox',primaryDeviceId:main.id,capabilities:['message']});
+ const now=Math.floor(Date.now()/1000);
+ assert.equal((await telemetry(main,{battery:64,capabilities:['locate','ring','stop_all'],locations:[fix(now-600)]})).status,200);
+ const polled=await (await sandbox.request('/v1/commands',{})).json();
+ assert.equal(polled.gps_epoch,main.epoch);assert.equal(polled.profile_gps_supported,true);
+ assert.equal((await (await sandbox.request('/v1/sync',{report:{foreground_user:true}})).json()).gps_epoch,main.epoch);
+ const sent=await telemetry(sandbox,{battery:12,charging:true,capabilities:['locate','ring','flash','lock'],locations:[fix(now-120),fix(now-60)]});
+ assert.equal(sent.status,200);
+ const body=await sent.json();assert.equal(body.gps_accepted,true);assert.deepEqual(body.accepted_observations,[now-120,now-60]);assert.equal(body.gps_epoch,main.epoch);
+ assert.deepEqual(f.sql('SELECT observed_at FROM location_history WHERE device_id=? ORDER BY observed_at',[main.id]),[[now-600],[now-120],[now-60]]);
+ assert.deepEqual(f.sql('SELECT count(*) FROM location_history WHERE device_id=?',[sandbox.id]),[[0]]);
+ const device=(await (await f.admin('/api/devices')).json()).devices[0];
+ assert.equal(device.last_location.observed_at,now-60,'the newest fix from any profile is the phone position');
+ assert.equal(device.telemetry.location.observed_at,now-60);
+ assert.equal(device.telemetry.battery,64,'battery stays the main installation report');
+ assert.deepEqual(device.capabilities,['locate','ring','stop_all'],'a companion cannot add shared hardware actions');
+ assert.deepEqual(f.sql('SELECT count(*) FROM state_history WHERE device_id IN (?,?)',[main.id,sandbox.id]),[[1]]);
+ // A delayed older fix extends history without moving the position backwards.
+ assert.equal((await telemetry(sandbox,{locations:[fix(now-300)]})).status,200);
+ assert.equal(f.sql('SELECT json_extract(last_location,\'$.observed_at\') FROM devices WHERE id=?',[main.id])[0][0],now-60);
+ // When the main profile is active again its newer fixes continue the same trail.
+ assert.equal((await telemetry(main,{locations:[fix(now-10)]})).status,200);
+ assert.equal(f.sql('SELECT json_extract(last_location,\'$.observed_at\') FROM devices WHERE id=?',[main.id])[0][0],now-10);
+ // A companion photo goes through its own upload, never through phone telemetry.
+ assert.equal((await telemetry(sandbox,{recovery_photo:{id:randomUUID(),captured_at:now,failed_attempts:3,reason:'failed_unlock',jpeg:'AA=='}})).status,400);
+ // Erasing the phone's GPS discards fixes still queued in the companion.
+ assert.equal((await f.admin(`/api/devices/${main.id}/location`,'DELETE')).status,200);
+ const fresh=(await (await sandbox.request('/v1/commands',{})).json()).gps_epoch;
+ assert.notEqual(fresh,main.epoch);
+ const stale=await (await telemetry(sandbox,{locations:[fix(now-30)]})).json();
+ assert.equal(stale.gps_accepted,false);assert.equal(stale.gps_epoch,fresh);
+ assert.deepEqual(f.sql('SELECT count(*) FROM location_history WHERE device_id IN (?,?)',[main.id,sandbox.id]),[[0]]);
+ assert.equal((await telemetry({...sandbox,epoch:fresh},{locations:[fix(now-20)]})).status,200);
+ assert.deepEqual(f.sql('SELECT observed_at FROM location_history WHERE device_id=?',[main.id]),[[now-20]]);
+});
+
+test('a phone location request goes to the active companion that collects GPS, and otherwise to the main installation',async t=>{
+ const f=await fixture(t),main=await phone(f,{profiles:true,capabilities:['locate','best_guess','ring','stop_all']});
+ const sandbox=await phone(f,{name:'Sandbox',primaryDeviceId:main.id,capabilities:[]}),work=await phone(f,{name:'Work',primaryDeviceId:main.id,capabilities:[]});
+ const sync=(p,report)=>p.request('/v1/sync',{report:{recovery_consent:true,app_version_code:42,...report}});
+ const locate=async(kind='locate')=>{const r=await f.admin(`/api/devices/${main.id}/commands`,'POST',{kind});assert.equal(r.status,200);return r.json();};
+ const T=Date.now()-60_000;
+ assert.equal((await sync(main,{foreground_user:true,foreground_since_ms:T})).status,200);
+ assert.equal((await locate()).device_id,main.id,'the main profile is active');
+ assert.equal((await sync(sandbox,{foreground_user:true,foreground_since_ms:T+1000,profile_capabilities:['message','clear_message','stop_all','locate','best_guess']})).status,200);
+ assert.equal((await sync(main,{foreground_user:false})).status,200);
+ const routed=await locate();
+ assert.equal(routed.device_id,sandbox.id,'Android gives GPS only to the active Sandbox user');
+ assert.equal((await locate('best_guess')).device_id,sandbox.id);
+ const offered=(await (await sandbox.request('/v1/commands',{})).json()).commands;
+ assert.deepEqual(offered.map(c=>c.kind),['locate','best_guess']);
+ assert.equal(offered[0].payload.require_foreground,true,'the phone rechecks foreground before collecting');
+ assert.equal((await (await sandbox.request('/v1/command-check',{id:offered[0].id})).json()).allowed,true);
+ const now=Math.floor(Date.now()/1000);
+ const answer=await telemetry(sandbox,{locate_command:offered[0].id,location:fix(now,{source:'homing',samples:8})});
+ assert.equal(answer.status,200);assert.deepEqual((await answer.json()).accepted_observations,[now]);
+ assert.deepEqual(f.sql('SELECT source FROM location_history WHERE device_id=?',[main.id]),[['homing']]);
+ assert.equal((await telemetry(work,{locate_command:offered[1].id,location:fix(now+1)})).status,409,'another profile cannot answer the request');
+ // Work becomes active without GPS support: the request stays with the main installation.
+ assert.equal((await sync(work,{foreground_user:true,foreground_since_ms:T+2000,profile_capabilities:['message']})).status,200);
+ assert.equal((await locate()).device_id,main.id);
+ // Unknown focus never guesses a companion.
+ f.sql('UPDATE devices SET management_report_at=management_report_at-200');
+ assert.equal((await locate()).device_id,main.id);
+ // Shared hardware never follows focus, and a companion cannot advertise it.
+ assert.equal((await sync(sandbox,{foreground_user:true,foreground_since_ms:T+3000,profile_capabilities:['locate','ring']})).status,400);
+});
+
+test('a shared hardware command queued for a companion is still rejected at delivery',async t=>{
+ const f=await fixture(t),main=await phone(f,{profiles:true}),sandbox=await phone(f,{primaryDeviceId:main.id,capabilities:[]});
+ const command=randomUUID(),now=Math.floor(Date.now()/1000);
+ f.sql("INSERT INTO commands(id,device_id,kind,payload,created,expires) VALUES(?,?,'ring','{}',?,?)",[command,sandbox.id,now,now+300]);
+ assert.deepEqual((await (await sandbox.request('/v1/commands',{})).json()).commands,[]);
+ assert.deepEqual(f.sql('SELECT status FROM commands WHERE id=?',[command]),[['rejected']]);
 });

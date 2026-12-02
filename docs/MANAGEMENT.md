@@ -20,7 +20,7 @@ Scheduled airplane-mode cycling requires protected system networking authority t
 
 The app-contained WireGuard/gVisor transport carries only Bungee's home API and leaves Android's VPN slot free. Bungee changes no system routes or DNS. Other VPNs can route or filter its outer socket. Ordinary networking remains under Android and the user's network/VPN configuration.
 
-[Android profile companions](PROFILE-COMPANIONS.md) link secondary-user installations under one phone. Phone telemetry and shared actions stay with the main installation; companions handle only their profile's messages, locally armed photos and readiness.
+[Android profile companions](PROFILE-COMPANIONS.md) link secondary-user installations under one phone. Battery, network status and shared actions stay with the main installation; companions handle their profile's messages, locally armed photos and readiness, and collect the phone's GPS while their profile is active.
 
 ## Legacy device-owner enrollment
 
@@ -76,7 +76,7 @@ The historical helper name `build-owner-apk.sh` refers to an operator-owned sign
 
 **Devices → Recovery commands → Check phone diagnostics** asks the targeted profile (see [Target for profile commands](PROFILE-COMPANIONS.md#active-profile-and-targeted-actions)) to run local checks and return up to 16 labelled results, each **ok**, **attention** or **info**, with a short detail. They appear in **Phone diagnostics** on the phone page, naming the profile that reported and when. The panel shows the newest request from the last 24 hours.
 
-The checks cover Android location services, Bungee's precise and background location access, automatic GPS sharing and the saved-GPS queue, the signed server connection (transport, round trip and signal strength when Android provides them), battery and power, battery-optimization exemption, free storage, recovery notifications, removable device administration, theft-photo protection (and, when that is enabled, automatic recovery after reboot), and the Bungee and Android versions. A linked profile instead reports whether it is in the foreground and refers location and GPS-queue questions to the main installation.
+The checks cover Android location services, Bungee's precise and background location access, automatic GPS sharing and the saved-GPS queue, the signed server connection (transport, round trip and signal strength when Android provides them), battery and power, battery-optimization exemption, free storage, recovery notifications, removable device administration, theft-photo protection (and, when that is enabled, automatic recovery after reboot), and the Bungee and Android versions. On a phone with Android profiles each installation also reports whether its profile is in the foreground and therefore the one collecting GPS.
 
 Diagnostics report settings. The app composes them from fixed checks and they carry no position, photo or network name. The command needs the profile's local approval of recovery commands, expires after five minutes like other commands, and shows a waiting state for a phone that is not connected. An identical outstanding request is reused instead of duplicated. Results are phone-reported and not hardware-attested; an app older than 1.1.24 leaves the button disabled.
 

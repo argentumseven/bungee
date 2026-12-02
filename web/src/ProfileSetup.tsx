@@ -24,7 +24,7 @@ export function ProfileSetup({ phone, invite }: { phone: PhoneProfiles; invite?:
     {phone.profiles_enabled
       ? <p className="notice" role="status">Open Bungee in {phone.main_profile_name || "the main Android profile"} and let it connect before adding another profile.</p>
       : <>
-        <p>Choose the Android user where this phone is already paired. That main installation supplies GPS, battery and shared recovery controls.</p>
+        <p>Choose the Android user where this phone is already paired. That main installation supplies battery, network status and shared recovery controls. Android gives GPS only to the active profile, so each linked profile adds GPS to the same history while it is in use.</p>
         <form onSubmit={async e => {
           e.preventDefault();
           setBusy(true);
