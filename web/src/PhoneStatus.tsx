@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import type { CameraReport } from "./cameraProtection";
 import type { Reported } from "./connectionProfile";
+import { current, elapsed, interval, type Freshness } from "./freshness.ts";
+import type { Focus } from "./profileQueue.ts";
 
 type ProfileManagement = {
   foreground_user?: boolean | null;
@@ -24,11 +26,12 @@ export type ProfileAgent = {
   can_purge_binding?: boolean;
   enrollment_state?: string;
   management?: ProfileManagement | null;
-};
+  /** Why this installation's newest report was refused, if it was. */
+  report_error?: string | null;
+  report_error_at?: number | null;
+} & Freshness;
 
-type ForegroundFocus = { state: "active"; id: string; since_ms: number | null } | { state: "switching" | "unknown" };
-
-export type PhoneProfiles = Pick<ProfileAgent, "id" | "name" | "last_seen" | "last_contact" | "management" | "management_report_at" | "duplicate_blocked_at">
+export type PhoneProfiles = Pick<ProfileAgent, "id" | "name" | "last_seen" | "last_contact" | "management" | "management_report_at" | "duplicate_blocked_at" | "contact_window_s" | "check_interval_s">
   & Partial<Pick<ProfileAgent, "enrolled" | "revoked">> & {
   profiles_enabled?: boolean;
   main_profile_name?: string | null;
@@ -36,15 +39,17 @@ export type PhoneProfiles = Pick<ProfileAgent, "id" | "name" | "last_seen" | "la
   profiles?: ProfileAgent[];
   profile_invitations?: ProfileAgent[];
   profile_archives?: ProfileAgent[];
-  focus?: ForegroundFocus;
+  focus?: Focus;
+  /** The installation that last reported its profile in front, kept while the phone is quiet. */
+  last_active?: { id: string; at: number } | null;
 };
 
-type ConnectionRecord = Pick<PhoneProfiles, "enrolled" | "revoked" | "last_contact" | "last_seen" | "profiles">;
+type ConnectionRecord = Pick<PhoneProfiles, "enrolled" | "revoked" | "last_contact" | "last_seen" | "profiles" | "contact_window_s">;
 const date = (at?: number | null) => at ? new Date(at * 1000).toLocaleString() : "Not reported yet";
 
+/** Checked in within this installation's own window: two check-ins of its connection profile. */
 export function recentContact(d: ConnectionRecord, now = Date.now() / 1000) {
-  const contact = d.last_contact ?? d.last_seen;
-  return !!contact && now - contact < 90;
+  return current(d, now, d.last_contact ?? d.last_seen);
 }
 
 export function phoneConnection(phone: ConnectionRecord, now: number) {
@@ -68,9 +73,23 @@ export function ConnectionBadge({ phone, now = Date.now() / 1000 }: { phone: Con
 
 export const profileName = (phone: PhoneProfiles, id: string) =>
   id === phone.id ? phone.main_profile_name || phone.name : [...(phone.profiles ?? []), ...(phone.profile_archives ?? [])].find(p => p.id === id)?.name;
-export const focusLabel = (phone: PhoneProfiles) =>
-  phone.focus?.state === "active" ? profileName(phone, phone.focus.id) ?? "Focus unconfirmed"
-    : phone.focus?.state === "switching" ? "Switching profiles" : "Focus unconfirmed";
+/** The profile on screen, or while the phone is quiet the one that was last reported there. */
+export function focusLabel(phone: PhoneProfiles, now: number) {
+  if (phone.focus?.state === "active") return profileName(phone, phone.focus.id) ?? "Not reported yet";
+  if (phone.focus?.state === "switching") return "Switching profiles";
+  const last = phone.last_active;
+  const name = last && profileName(phone, last.id);
+  return name ? `${name} · last active ${elapsed(Math.max(0, now - last.at))}` : "Not reported yet";
+}
+
+/** How often the phone checks in and when it last did, so a long gap reads as normal. */
+export function checkIns(phone: PhoneProfiles, now: number) {
+  const contacts = [phone, ...(phone.profiles ?? [])].map(p => p.last_contact ?? p.last_seen).filter((at): at is number => at != null);
+  const latest = contacts.length ? Math.max(...contacts) : null;
+  const every = phone.check_interval_s ? `Every ${interval(phone.check_interval_s)}` : "";
+  const last = latest == null ? "not yet" : elapsed(Math.max(0, now - latest));
+  return every ? `${every} · last ${last}` : `Last ${last}`;
+}
 
 function DuplicateNotice({ agents, now }: { agents: PhoneProfiles[]; now: number }) {
   const blocked = agents.filter(a => a.duplicate_blocked_at && now - a.duplicate_blocked_at < 86400);
@@ -93,17 +112,21 @@ export function PhoneHeader({ phone, children, networkLabel, now }: {
     </div>
     <dl className="phone-facts">
       <div><dt>Battery</dt><dd>{phone.telemetry ? `${phone.telemetry.battery}%${phone.telemetry.charging ? " · charging" : ""}` : "Not reported"}</dd></div>
-      {phone.profiles_enabled ? <div><dt>Active Android profile</dt><dd>{focusLabel(phone)}</dd></div>
+      {phone.profiles_enabled ? <div><dt>Active Android profile</dt><dd>{focusLabel(phone, now)}</dd></div>
         : <div><dt>Last contact</dt><dd>{date(phone.last_contact ?? phone.last_seen)}</dd></div>}
+      <div><dt>Check-ins</dt><dd>{checkIns(phone, now)}</dd></div>
       {networkLabel && <div><dt>Last reported network</dt><dd>{networkLabel}</dd></div>}
       <div><dt>{phone.profiles_enabled ? "Main profile status received" : "Phone status received"}</dt><dd>{date(phone.last_seen)}</dd></div>
     </dl>
     {phone.profiles_enabled && <div className="phone-profile-list">
       <h3>Android profiles</h3>
       <ul aria-label="Android profile status">{profiles.map(profile => {
-        const state = profile.id === activeId ? "Active" : activeId ||
-          (profile.management?.foreground_user === false && !!profile.management_report_at && now - profile.management_report_at < 90)
-          ? "Background" : "Focus unconfirmed";
+        const last = !activeId && phone.focus?.state !== "switching" && phone.last_active?.id === profile.id ? phone.last_active : null;
+        const state = profile.id === activeId ? "Active"
+          : phone.focus?.state === "switching" ? "Switching"
+          : last ? `Last active · ${elapsed(Math.max(0, now - last.at))}`
+          : activeId || (profile.management?.foreground_user === false && current(profile, now, profile.management_report_at))
+          ? "Background" : "Not active";
         return <li key={profile.id}>
           <strong>{profileName(phone, profile.id)}{profile.id === phone.id && <small className="profile-role">Main</small>}</strong>
           <span className={state === "Active" ? "profile-active" : "profile-focus-state"}>{state}</span>

@@ -22,7 +22,7 @@ Only fixed reason codes and timestamps are uploaded to the household server. No 
 
 The automatic-sharing setting is left unchanged. The GPS listener is removed after completion, failure or cancellation, and a temporary foreground-service promotion is restored afterward. Temporary GPS attempts and their outcome are included in sharing history. Stop all actions cancels an in-flight request.
 
-A locally stopped app or offline phone must reconnect before it can receive a command. This feature cannot override a saved local stop, grant Android permissions, enable Android's global Location switch, or start GPS inside a linked companion that is restricted to profile-local actions. A command still expires after five minutes and is not repeated after an interrupted execution claim.
+A locally stopped app or offline phone must reconnect before it can receive a command. This feature cannot override a saved local stop, grant Android permissions, enable Android's global Location switch, or start GPS inside a linked companion that is restricted to profile-local actions. A command still expires if the phone does not collect it in time (five minutes, or two of the phone's command-check intervals plus a minute when that is longer) and is not repeated after an interrupted execution claim.
 
 Automated coverage checks classification, timestamps, local persistence/acknowledgements, bounded queues, erasure generations, profile isolation, pagination, stale runtime reports, temporary-GPS consent rules and desktop/mobile views. Actual Android process termination and GPS hardware remain physical-device checks.
 

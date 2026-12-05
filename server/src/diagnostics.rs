@@ -100,9 +100,11 @@ pub async fn latest(
     }
     let time = now();
     let report = db.query_row(
-        "SELECT c.id,c.created,c.expires,c.status,c.result,c.receipt_received_at,c.diagnostic_checks,c.device_id,
-                CASE WHEN d.primary_device_id IS NULL THEN COALESCE(d.main_profile_name,d.name) ELSE d.name END
-         FROM commands c JOIN devices d ON d.id=c.device_id
+        "SELECT c.id,c.created,c.expires,c.status,c.result,c.receipt_received_at,c.diagnostic_checks,d.id,
+                CASE WHEN d.primary_device_id IS NULL THEN COALESCE(d.main_profile_name,d.name) ELSE d.name END,c.hold_for
+         FROM commands c
+         -- A request waiting for one profile belongs to that profile; one for \"active\" to the main installation.
+         JOIN devices d ON d.id=CASE WHEN c.status='held' AND c.hold_for<>'active' THEN c.hold_for ELSE c.device_id END
          WHERE (d.id=?1 OR d.primary_device_id=?1) AND d.revoked=0 AND c.kind='diagnostics' AND c.created>=?2
            AND (?3 IS NULL OR d.id=?3)
          ORDER BY c.created DESC,c.rowid DESC LIMIT 1",
@@ -110,7 +112,7 @@ pub async fn latest(
         |row| {
             let expires: i64 = row.get(2)?;
             let status: String = row.get(3)?;
-            let expired = expires <= time && ["pending", "delivered"].contains(&status.as_str());
+            let expired = expires <= time && ["pending", "delivered", "held"].contains(&status.as_str());
             let checks = row.get::<_, Option<String>>(6)?
                 .and_then(|value| serde_json::from_str::<Value>(&value).ok());
             Ok(json!({
@@ -122,6 +124,7 @@ pub async fn latest(
                 "received_at": row.get::<_, Option<i64>>(5)?,
                 "device_id": row.get::<_, String>(7)?,
                 "profile_name": row.get::<_, String>(8)?,
+                "hold_for": row.get::<_, Option<String>>(9)?,
                 "checks": checks,
             }))
         },

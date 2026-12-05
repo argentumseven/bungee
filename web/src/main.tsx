@@ -45,7 +45,9 @@ import {
 } from "./PrivateMap";
 import { DeviceRecords } from "./DeviceRecords";
 import { DeviceCare } from "./DeviceCare";
-import { PhoneHeader, ProfileDot, ConnectionBadge, focusLabel, profileName, type PhoneProfiles } from "./PhoneStatus";
+import { PhoneHeader, ProfileDot, ConnectionBadge, focusLabel, phoneConnection, profileName, type PhoneProfiles, type ProfileAgent } from "./PhoneStatus";
+import { current } from "./freshness";
+import { heldLabel, heldToast, requestTiming } from "./profileQueue";
 import { MainProfileChoice, ProfileSetup } from "./ProfileSetup";
 import { AppearanceControl, useAppearance } from "./Appearance";
 import { RecoveryMessagePreview } from "./RecoveryMessagePreview";
@@ -107,6 +109,8 @@ type Command = {
   result: string | null;
   delivery_uncertain?: boolean;
   receipt_received_at?: number | null;
+  /** For a request waiting on the server: "active" or the profile it waits for. */
+  hold_for?: string | null;
 };
 const ago = (t: number | null) =>
   t
@@ -116,10 +120,7 @@ const ago = (t: number | null) =>
         ? `${Math.floor((Date.now() / 1000 - t) / 60)} min ago`
         : new Date(t * 1000).toLocaleString()
     : "Not connected yet";
-const online = (d: Device) =>
-  !!(d.last_contact ?? d.last_seen) &&
-  Date.now() / 1000 - (d.last_contact ?? d.last_seen)! < 150 &&
-  !d.revoked;
+const online = (d: Device) => !d.revoked && current(d, Date.now() / 1000, d.last_contact ?? d.last_seen);
 function Brand() {
   return (
     <div className="brand">
@@ -193,27 +194,43 @@ function App() {
   const targetName = target && device ? profileName(device, target.id) : undefined;
   const mainInBackground = !!device?.profiles_enabled && (activeProfile ? activeProfile.id !== device.id : reportedBackground(device, serverNow()));
   const automaticLegacy = !!device?.profiles_enabled && !selectedProfileId && device.focus?.state === "active" && device.focus.since_ms == null;
+  const nameOf = (id: string) => (device && profileName(device, id)) || "this profile";
+  // Requests for a profile that is not in front wait on the server; this says so before they are sent.
+  const timing = device ? requestTiming({ ...device, connected: phoneConnection(device, serverNow()).tone === "good" }, selectedProfileId ?? "active", nameOf, serverNow()) : undefined;
+  const waits = !!device?.profiles_enabled && !!timing && !timing.now && (!selectedProfileId || !!manualProfile);
+  const locationWaits = !!device?.profiles_enabled && device.focus?.state !== "active";
   const focusHelp = selectedProfileId && !manualProfile
     ? "The selected profile is no longer paired. Choose another profile or Automatic."
-    : device?.focus?.state === "switching"
-      ? "Android profile switch in progress. Wait for a focus report or choose a profile."
-      : "No active profile reported. Open Bungee in the active Android profile or choose a profile.";
+    : automaticLegacy
+      ? "The active profile runs an app from before foreground reports. Choose it manually, or update Bungee there."
+      : timing?.detail ?? "";
   const camera = target && device?.profiles_enabled ? installationCamera(target, serverNow()) : null;
   const picture = !device?.profiles_enabled ? recoveryCamera(device, serverNow())
     : camera?.ready && target ? { target: { ...target, name: targetName ?? target.name }, detail: `Front camera in ${targetName} · locally approved` }
     : { target: undefined, detail: camera?.detail ?? focusHelp };
   const release = { version: releaseVersion, code: releaseCode };
-  const diagnosticsHelp = !target ? `${focusHelp} Phone diagnostics below can run in any profile.`
-    : automaticLegacy ? "Choose this profile manually until it reports foreground support."
+  const diagnosticsHelp = automaticLegacy ? "Choose this profile manually until it reports foreground support."
+    : !target ? focusHelp
     : diagnosticsReadiness(target, serverNow(), release).detail;
   // Android gives GPS only to the foreground user: while a linked profile that collects GPS is active, the server
   // sends phone-level location requests there instead of to the backgrounded main installation.
   const locationProfile = mainInBackground && activeProfile && activeProfile.id !== device?.id ? activeProfile : undefined;
-  const locationReady = (kind: string) => !!device?.enrolled && (locationProfile?.capabilities.includes(kind) || device.capabilities.includes(kind));
-  const profileCommandReady = (kind: string) => kind === "take_picture" ? !!picture.target
+  // The server accepts a waiting request when some profile it could run in has the capability.
+  const canQueue = (p: Device | ProfileAgent, kind: string) => !!p.enrolled && !p.revoked && p.capabilities.includes(kind)
+    && (kind !== "take_picture" || p.management?.camera?.enabled !== false);
+  const locationReady = (kind: string) => !!device?.enrolled && (locationWaits ? profiles.some(p => canQueue(p, kind))
+    : !!locationProfile?.capabilities.includes(kind) || device.capabilities.includes(kind));
+  const profileCommandReady = (kind: string) => waits
+    ? (manualProfile ? canQueue(manualProfile, kind) : profiles.some(p => canQueue(p, kind)))
+    : kind === "take_picture" ? !!picture.target
     : !!target?.enrolled && !automaticLegacy && target.capabilities.includes(kind);
-  const diagnosticsPending = commands.filter(c => c.kind === "diagnostics" && ["pending", "delivered"].includes(c.status)).map(c => c.device_id);
-  const pendingDiagnostics = !!target && diagnosticsPending.includes(target.id);
+  const queuedNote = (kind: string) => profileCommandReady(kind) ? `${timing!.button} · waits up to 24 h`
+    : kind === "take_picture" ? `Enable theft photos and approve recovery commands in ${manualProfile ? nameOf(manualProfile.id) : "a profile"} on the phone.`
+    : `Approve recovery commands in ${manualProfile ? nameOf(manualProfile.id) : "a profile"} on the phone.`;
+  // Waiting diagnostics count against the profile they wait for, or "active" while no profile is in front.
+  const diagnosticsPending = commands.filter(c => c.kind === "diagnostics" && ["pending", "delivered", "held"].includes(c.status))
+    .map(c => c.status === "held" ? c.hold_for ?? "active" : c.device_id);
+  const pendingDiagnostics = diagnosticsPending.includes(selectedProfileId ?? activeId ?? (device?.profiles_enabled ? "active" : device?.id ?? ""));
 
   const openPhone = (id: string) => {
     setSelected(id);
@@ -347,7 +364,7 @@ function App() {
     }
     setBusy(true);
     try {
-      const queued = await api<{ id: string; device_id: string; expires: number }>(`/devices/${device.id}/commands`, {
+      const queued = await api<{ id: string; device_id: string; status: string; hold_for?: string; created: number; expires: number }>(`/devices/${device.id}/commands`, {
         method: "POST",
         body: JSON.stringify({
           kind,
@@ -355,8 +372,13 @@ function App() {
           profile: installation ?? (scoped && device.profiles_enabled ? manualProfile?.id ?? "active" : undefined),
         }),
       });
-      const destination = profileName(device, queued.device_id) ?? device.name;
-      if (kind === "diagnostics") setDiagnosticsRequest({ ...queued, phoneId: device.id, deviceId: queued.device_id, profileName: destination, created: queued.expires - 300 });
+      const held = queued.status === "held";
+      const waitingFor = held && queued.hold_for !== "active" ? queued.hold_for : undefined;
+      const destination = held ? (waitingFor ? nameOf(waitingFor) : "the active profile") : profileName(device, queued.device_id) ?? device.name;
+      // A request for "active" has no installation until the phone reports which profile is in front.
+      if (kind === "diagnostics") setDiagnosticsRequest({ id: queued.id, created: queued.created, expires: queued.expires, phoneId: device.id,
+        deviceId: held ? waitingFor : queued.device_id, profileName: destination, holdFor: held ? queued.hold_for : undefined });
+      else if (held) setToast(heldToast(queued.hold_for, nameOf));
       else if (kind === "take_picture") setToast(`Picture requested in ${destination}. Check Recent commands for its response.`);
       else setToast((scoped || queued.device_id !== device.id) && device.profiles_enabled ? `Command queued for ${destination}.` : "Command queued. Check Recent commands for the phone’s response.");
       setModal(null);
@@ -660,7 +682,7 @@ function App() {
                 <dl>
                   <div><dt>Battery</dt><dd>{d.telemetry ? `${d.telemetry.battery}%${d.telemetry.charging ? " · charging" : ""}` : "Not reported"}</dd></div>
                   <div><dt>Network</dt><dd>{connectionLabel(d)}{d.management?.connection_health?.signal_dbm != null && ` · ${d.management.connection_health.signal_dbm} dBm`}</dd></div>
-                  <div><dt>{d.profiles_enabled ? "Active Android profile" : "Last contact"}</dt><dd>{d.profiles_enabled ? focusLabel(d) : ago(d.last_contact ?? d.last_seen)}</dd></div>
+                  <div><dt>{d.profiles_enabled ? "Active Android profile" : "Last contact"}</dt><dd>{d.profiles_enabled ? focusLabel(d, serverNow()) : ago(d.last_contact ?? d.last_seen)}</dd></div>
                 </dl>
                 <span className="phone-card-link">Open recovery controls <ArrowRight size={15} /></span>
               </button>)}
@@ -732,7 +754,7 @@ function App() {
                         {selectedProfileId && !manualProfile && <option value={selectedProfileId} disabled>Selected profile disconnected</option>}
                         {profiles.filter(p => p.enrolled).map(p => <option key={p.id} value={p.id}>{profileName(device, p.id)}{p.id === device.id ? " · Main" : ""}</option>)}
                       </select>
-                      <p>{targetName ? `${targetName} receives pictures, messages and diagnostics.` : focusHelp} Location requests use the active profile when it shares GPS; other shared controls use the main installation.</p>
+                      <p className={waits ? "command-waits" : undefined}>{selectedProfileId && !manualProfile ? focusHelp : automaticLegacy ? focusHelp : timing?.detail} Location requests use the active profile when it shares GPS; other shared controls use the main installation.</p>
                     </div>}
                     <div className="actions-grid">
                       {[
@@ -751,17 +773,17 @@ function App() {
                         {
                           kind: "diagnostics",
                           name: "Check phone diagnostics",
-                          desc: diagnosticsHelp,
+                          desc: waits ? queuedNote("diagnostics") : diagnosticsHelp,
                           icon: Activity,
                         },
                         {kind:"best_guess",name:"Best guess",desc:"Collect a longer GPS burst",icon:Compass},
                         {kind:"ring_flash",name:"Alarm + flash",desc:"Sound and rear-camera flash",icon:BellRing},
                         {kind:"flash",name:"Flash only",desc:"Find the phone visually",icon:Zap},
-                        {kind:"take_picture",name:picture.target ? `Take picture in ${picture.target.name}` : "Take picture",desc:picture.detail,icon:Camera},
+                        {kind:"take_picture",name:waits ? manualProfile ? `Take picture in ${nameOf(manualProfile.id)}` : "Take picture" : picture.target ? `Take picture in ${picture.target.name}` : "Take picture",desc:waits ? queuedNote("take_picture") : picture.detail,icon:Camera},
                         {
                           kind: "message",
                           name: "Leave a message",
-                          desc: profileCommandReady("message") ? "An Android notification" : target ? "Recovery messages need local approval and notification access." : focusHelp,
+                          desc: waits ? queuedNote("message") : profileCommandReady("message") ? "An Android notification" : target ? "Recovery messages need local approval and notification access." : focusHelp,
                           icon: MessageSquare,
                         },
                         {
@@ -772,7 +794,9 @@ function App() {
                         },
                       ].map(({ kind, name, desc: baseDesc, icon: Icon }) => {
                         const viaProfile = ["locate", "best_guess"].includes(kind) && locationProfile?.capabilities.includes(kind);
-                        const desc = viaProfile
+                        const desc = locationWaits && ["locate", "best_guess"].includes(kind)
+                          ? `${baseDesc} · ${device.focus?.state === "switching" ? "runs when the profile switch finishes" : `${timing!.button.toLowerCase()}, in that profile`}`
+                          : viaProfile
                           ? `${baseDesc} · uses ${profileName(device, locationProfile!.id)}, the active profile`
                           : mainInBackground && ["locate", "best_guess", "ring", "ring_flash", "flash", "lock"].includes(kind)
                           ? `${baseDesc} · ${device.main_profile_name || "Main profile"} is in the background; Android ${["locate", "best_guess"].includes(kind) ? "gives GPS only to the active profile. Allow location in Bungee there" : "may block or mute this"}`
@@ -851,9 +875,10 @@ function App() {
                           )}
                         </span>
                         <div>
-                          <strong>{device?.profiles?.find(p=>p.id===c.device_id)?.name ? `${device.profiles.find(p=>p.id===c.device_id)!.name} · ` : ""}{c.kind.replaceAll("_", " ")}</strong>
+                          <strong>{device?.profiles_enabled && !(c.status === "held" && (c.hold_for ?? "active") === "active") ? `${nameOf(c.status === "held" ? c.hold_for! : c.device_id)} · ` : ""}{c.kind.replaceAll("_", " ")}</strong>
                           <small>
                             {ago(c.created)}
+                            {c.status === "held" && ` · ${heldLabel(c.hold_for, nameOf)} · expires ${new Date(c.expires * 1000).toLocaleString()}`}
                             {c.result && ` · ${c.result}`}
                             {c.delivery_uncertain &&
                               " · No receipt: delivery or execution may have occurred."}
@@ -862,13 +887,13 @@ function App() {
                               " · Confirmed after reconnect"}
                           </small>
                         </div>
-                        {["pending","delivered"].includes(c.status) && <button className="secondary" disabled={busy} onClick={async()=>{
-                          setBusy(true); try {await api(`/devices/${c.device_id}/commands/${c.id}`,{method:"DELETE"});setToast(c.status==="delivered"?"Retries stopped. A command already offered may still complete.":"Command canceled before delivery.");await load();}catch(e){setError((e as Error).message);}finally{setBusy(false);}
-                        }}>{c.status==="pending"?"Cancel":"Stop retries"}</button>}
+                        {["pending","delivered","held"].includes(c.status) && <button className="secondary" disabled={busy} onClick={async()=>{
+                          setBusy(true); try {await api(`/devices/${c.device_id}/commands/${c.id}`,{method:"DELETE"});setToast(c.status==="delivered"?"Retries stopped. A command already offered may still complete.":c.status==="held"?"Request canceled. It had not reached the phone.":"Command canceled before delivery.");await load();}catch(e){setError((e as Error).message);}finally{setBusy(false);}
+                        }}>{c.status==="delivered"?"Stop retries":"Cancel"}</button>}
                         <span className={`command-status ${c.status}`}>
                           {c.delivery_uncertain
                             ? "Expired · unconfirmed"
-                            : c.status === "delivered" ? "Offered · awaiting receipt" : c.status}
+                            : c.status === "delivered" ? "Offered · awaiting receipt" : c.status === "held" ? "queued" : c.status}
                         </span>
                       </div>
                     ))}
@@ -1183,7 +1208,7 @@ function App() {
               >
                 <div className="message-editor">
                 <p>
-                  A high-priority notification for {targetName ?? device?.name}. It can appear
+                  A high-priority notification for {waits ? manualProfile ? nameOf(manualProfile.id) : "the active profile" : targetName ?? device?.name}. {waits && `${timing!.button}. `}It can appear
                   as a heads-up banner or on the lock screen when Android allows it.
                   Unlock controls stay available.
                 </p>

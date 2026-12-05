@@ -109,33 +109,39 @@ test('one phone view supports profile pairing, verified focus, diagnostics, manu
  // positive report must not become active again.
  await syncProfile(work,{foreground_user:false,app_version_code:40,recovery_consent:true,diagnostics_ready:true,profile_capabilities:['diagnostics','message','clear_message','stop_all']});
  await refresh();
- await overview.locator("dd").filter({hasText:/^Focus unconfirmed$/}).waitFor();
- await diagnostics.getByText(/No active profile reported/).waitFor();
- assert.equal(await diagnostics.isDisabled(),true);
- // The diagnostics panel stays on a multi-profile phone, and a chosen profile runs its checks without focus.
+ // With no profile in front, the overview names the last one that was, and a request waits for one.
+ await overview.locator("dd").filter({hasText:/^Work · last active/}).waitFor();
+ await diagnostics.getByText(/Run when a profile is in front/).waitFor();
+ assert.equal(await diagnostics.isDisabled(),false);
+ // The diagnostics panel stays on a multi-profile phone; a chosen background profile runs its checks once it is in front.
  const perProfile=report.getByRole('list',{name:'Diagnostics by Android profile'});
  assert.equal(await perProfile.getByRole('listitem').count(),3);
  await perProfile.getByRole('listitem').filter({hasText:'Sandbox'}).getByText(/^Out of date\. Install Bungee/).waitFor();
- assert.equal(await perProfile.getByRole('button',{name:'Run diagnostics in Sandbox'}).isDisabled(),true);
- await perProfile.getByRole('button',{name:'Run diagnostics in Work'}).click();
- await report.getByText(/Waiting for Work/).waitFor();
+ assert.equal(await perProfile.getByRole('button',{name:/in Sandbox$/}).isDisabled(),true);
+ await perProfile.getByRole('button',{name:'Run when active in Work'}).click();
+ await report.getByText(/Queued\. Waiting for Work to be active/).waitFor();
+ assert.deepEqual((await (await work.request('/v1/commands',{})).json()).commands,[]);
+ await page.locator('.command-row').filter({hasText:'Work · diagnostics'}).getByText('queued',{exact:true}).waitFor();
+ await syncProfile(work,{foreground_user:true,foreground_since_ms:workStart+60000,app_version_code:40,recovery_consent:true,diagnostics_ready:true,profile_capabilities:['diagnostics','message','clear_message','stop_all']});
  const background=(await (await work.request('/v1/commands',{})).json()).commands;
- assert.deepEqual(background.map(c=>[c.kind,c.payload.require_foreground===true]),[['diagnostics',false]]);
+ assert.deepEqual(background.map(c=>[c.kind,c.payload.require_foreground===true]),[['diagnostics',true]]);
  assert.equal((await work.request('/v1/ack',{id:background[0].id,status:'executed',result:'Diagnostics complete',attempted_at:Math.floor(Date.now()/1000),
    diagnostic_checks:[{label:'Theft photos',status:'info',detail:'Off in this profile. Enable theft photos in Bungee in this profile to arm the camera.'}]})).status,200);
  await report.getByText(/^Off in this profile\./).waitFor();
  await report.getByText('Checked by the server now for Work',{exact:true}).waitFor();
  await shot('diagnostics',report);
 
- // Manual targeting stays on the phone page and does not depend on foreground.
+ // Manual targeting stays on the phone page. A background profile gets its message once it is in front.
  await page.getByLabel('Target for profile commands').selectOption(sandbox.id);
- await page.getByRole('button',{name:/^Leave a message/}).click();
+ await page.getByRole('button',{name:/^Leave a message.*Run when Sandbox is active/}).click();
  await page.getByLabel('Recovery message',{exact:true}).fill('Please contact Avery to return this phone.');
  await page.getByRole('button',{name:'Queue message',exact:true}).click();
- await page.getByRole('status').filter({hasText:'Command queued for Sandbox'}).waitFor();
+ await page.getByRole('status').filter({hasText:'Queued for Sandbox'}).waitFor();
+ assert.deepEqual((await (await sandbox.request('/v1/commands',{})).json()).commands,[]);
+ await syncProfile(sandbox,{foreground_user:true,foreground_since_ms:workStart+120000,app_version_code:40,recovery_consent:true,profile_capabilities:['message','clear_message','stop_all'],camera:camera()});
  const queued=(await (await sandbox.request('/v1/commands',{})).json()).commands;
  assert.equal(queued[0].kind,'message');
- assert.equal(queued[0].payload.require_foreground,undefined);
+ assert.equal(queued[0].payload.require_foreground,true);
  assert.equal((await f.admin(`/api/devices/${main.id}/commands`,'POST',{kind:'ring',profile:sandbox.id})).status,400);
  await shot('sandbox-actions');
 

@@ -51,11 +51,18 @@ test("manual picture command requires a ready camera capability and displays its
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   const sandbox = await phone(f, { name: "Sandbox", primaryDeviceId: p.id, capabilities: ["take_picture"] });
   const refresh = async () => page.evaluate(() => window.dispatchEvent(new Event("bungee:refresh")));
-  // Two fresh foreground claims during a switch must not choose either camera.
+  // Two fresh foreground claims during a switch must not choose either camera: the request waits
+  // on the server until one profile is in front, and can be canceled before then.
   await report(sandbox, { foreground_user: true, camera, profile_capabilities: ["take_picture"] });
   await refresh();
-  await page.getByRole("button", { name: /Take picture.*profile switch/i }).waitFor();
-  assert.equal(await page.getByRole("button", { name: /Take picture.*profile switch/i }).isDisabled(), true);
+  const waiting = page.getByRole("button", { name: /Take picture.*Run when the switch finishes/ });
+  await waiting.click();
+  await page.getByRole("status").filter({ hasText: /^Queued\. It runs in the next profile the phone reports in front/ }).waitFor();
+  assert.deepEqual(f.sql("SELECT device_id,status,hold_for FROM commands WHERE kind='take_picture' AND status='held'"), [[p.id, "held", "active"]]);
+  const held = page.locator(".command-row").filter({ hasText: "Waiting for the phone's active profile" });
+  await held.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("status").filter({ hasText: "Request canceled" }).waitFor();
+  assert.equal(f.sql("SELECT COUNT(*) FROM commands WHERE status='held'")[0][0], 0);
   await report(p, { foreground_user: false, camera });
   await report(sandbox, { foreground_user: true, camera: { ...camera, armed: false }, profile_capabilities: [] });
   await refresh();
@@ -103,12 +110,17 @@ test("manual picture command requires a ready camera capability and displays its
   const album = await (await f.admin(`/api/devices/${p.id}/photos`)).json();
   assert.ok(album.photos.some(row => row.id === sandboxPhoto.id && row.profile_name === "Sandbox" && row.source_device_id === sandbox.id));
   await page.getByRole("button", { name: /^Devices/ }).click();
-  // An explicit profile button follows the same readiness rules as the phone-level one.
+  // A background profile's picture waits until that profile is in front, unless theft photos are off there.
   await report(sandbox, { foreground_user: false, camera, profile_capabilities: ["take_picture"] });
   await refresh();
-  const inactiveCamera = page.getByRole("button", { name: /Take picture.*This Android profile is not active/ });
+  const inactiveCamera = page.getByRole("button", { name: /^Take picture in Sandbox.*Run when Sandbox is active/ });
   await inactiveCamera.waitFor();
-  assert.equal(await inactiveCamera.isDisabled(), true);
+  assert.equal(await inactiveCamera.isEnabled(), true);
+  await report(sandbox, { foreground_user: false, camera: { ...camera, enabled: false, armed: false }, profile_capabilities: ["take_picture"] });
+  await refresh();
+  const cameraOff = page.getByRole("button", { name: /^Take picture in Sandbox.*Enable theft photos/ });
+  await cameraOff.waitFor();
+  assert.equal(await cameraOff.isDisabled(), true);
   await report(sandbox, { foreground_user: true, camera, profile_capabilities: ["take_picture"] });
   await refresh();
   const readyCamera = page.getByRole("button", { name: /^Take picture in Sandbox/ });

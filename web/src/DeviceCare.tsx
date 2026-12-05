@@ -7,7 +7,8 @@ import { api } from "./api";
 import { RecoveryMessagePreview } from "./RecoveryMessagePreview";
 import { LOCATION_REQUEST_MESSAGE } from "./activityText";
 import { profileName, type PhoneProfiles } from "./PhoneStatus";
-import { cameraProtection } from "./cameraProtection";
+import { CAMERA_STALE_SECONDS, cameraProtection } from "./cameraProtection";
+import { contactWindow } from "./freshness";
 import { ConnectionProfileCard } from "./ConnectionProfile";
 
 type Policy = {
@@ -245,7 +246,7 @@ export function DeviceCare({
               )}
             </form>
             <ConnectionProfileCard phoneId={device.id} installations={installations}
-              lostMode={saved.policy.lost_mode} haste={!!saved.policy.lost_mode && !!saved.policy.haste} />
+              lostMode={saved.policy.lost_mode} haste={!!saved.policy.lost_mode && !!saved.policy.haste} now={now} />
             </div>
             <section className="panel care-card">
               <div className="panel-heading">
@@ -277,7 +278,8 @@ export function DeviceCare({
                   <h3 className="delivery-heading">Theft-photo protection</h3>
                   <ul className="camera-protection" aria-label="Theft-photo protection by Android profile">
                     {installations.filter(p => p.enrolled !== false && !p.revoked).map(p => {
-                      const state = cameraProtection(p.management?.camera, p.management_report_at, now);
+                      // A phone that checks in every 30 minutes is not stale after three.
+                      const state = cameraProtection(p.management?.camera, p.management_report_at, now, Math.max(CAMERA_STALE_SECONDS, contactWindow(p)));
                       return <li key={p.id} className={state.tone}>
                         <strong>{p.name}{installations.length > 1 && p.id === device.id && <small className="profile-role">Main</small>}</strong>
                         <span className="camera-state">{state.label}</span>

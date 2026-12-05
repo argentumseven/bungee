@@ -316,8 +316,29 @@ pub async fn sync(
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
     let id = verify_device(&app, &headers, "/v1/sync", &body)?;
-    let input: Sync =
-        serde_json::from_slice(&body).map_err(|_| bad("Invalid management report"))?;
+    let result = sync_report(&app, &headers, &body, &id);
+    // Keep why a paired installation's report was refused, so the dashboard can say so.
+    let db = app.db.lock().unwrap();
+    match &result {
+        Ok(_) => {
+            db.execute("UPDATE devices SET report_error=NULL,report_error_at=NULL WHERE id=? AND report_error IS NOT NULL", [&id])?;
+        }
+        Err(Error(status, message))
+            if status.is_client_error() && *status != StatusCode::UNAUTHORIZED =>
+        {
+            db.execute(
+                "UPDATE devices SET report_error=?,report_error_at=? WHERE id=?",
+                params![message, now(), id],
+            )?;
+        }
+        Err(_) => {}
+    }
+    result
+}
+
+fn sync_report(app: &App, headers: &HeaderMap, body: &Bytes, id: &str) -> ApiResult<Json<Value>> {
+    let id = id.to_owned();
+    let input: Sync = serde_json::from_slice(body).map_err(|_| bad("Invalid management report"))?;
     let mut r = input.report;
     let companion = crate::profiles::companion(&app.db.lock().unwrap(), &id)?;
     if r.foreground_since_ms
@@ -397,7 +418,7 @@ pub async fn sync(
         return Err(bad("Invalid management report values"));
     }
     let db = app.db.lock().unwrap();
-    crate::runtime::fence(&db, &id, &headers)?;
+    crate::runtime::fence(&db, &id, headers)?;
     let (revision, policy) = read(&db, &id)?;
     if r.revision > revision {
         return Err(bad("Unknown policy revision"));
@@ -439,7 +460,7 @@ pub async fn sync(
     let ordered = if headers.contains_key("x-bungee-instance") {
         if let Some(seq) = r.runtime_sequence.filter(|v| *v > 0) {
             db.execute("UPDATE device_runtimes SET report_sequence=? WHERE device_id=? AND report_sequence<?",params![seq,id,seq])?==1
-        } else if serde_json::from_slice::<Value>(&body)
+        } else if serde_json::from_slice::<Value>(body)
             .is_ok_and(|v| v["report"].as_object().is_some_and(|r| r.is_empty()))
         {
             false
@@ -504,6 +525,9 @@ pub async fn sync(
         vec![]
     };
     let sharing_epoch = crate::sharing::epoch(&db, &id)?;
+    // A held request can run as soon as this report confirms its profile in front.
+    crate::profiles::observe_focus(&db, &id)?;
+    crate::profiles::release_held(&db, &id)?;
     Ok(Json(
         json!({"server_version":crate::release::version(),"sharing_epoch":sharing_epoch,"accepted_sharing_events":accepted_sharing_events,"app_update_preparation":crate::app_updates::preparation(),"app_update":crate::app_updates::for_signer(r.app_signer_sha256.as_deref()),"revision":revision,"policy":if companion {Policy::default()} else {policy.reversible()},"connection":crate::connection::payload(&db,&id)?,"profile_companion":companion,"profile":crate::profiles::metadata(&db,&id)?,"report_accepted":ordered,"gps_epoch":epoch,"photo_epoch":db.query_row("SELECT photo_epoch FROM devices WHERE id=?",[&id],|r|r.get::<_,String>(0))?,"server_time":now(),"persistent_controls_enabled":false}),
     ))

@@ -108,6 +108,18 @@ test("armed recovery photos: private storage, bounded input and erasure generati
   });
 });
 
+// Sends the body only after 100 Continue. An oversized body is refused from its declared length,
+// so no bytes are written to a connection the server is closing.
+function declared(f,p,path,body){
+  const prepared=p.prepare(path,body);
+  return new Promise((resolve,reject)=>{
+    const request=httpRequest(f.deviceOrigin+path,{method:"POST",agent:false,headers:{...prepared.headers,"Expect":"100-continue","Content-Length":Buffer.byteLength(prepared.text)}},r=>{r.resume();r.on("end",()=>resolve(r.statusCode));});
+    request.on("continue",()=>request.end(prepared.text));
+    request.on("error",reject);
+    request.flushHeaders();
+  });
+}
+
 test("larger detailed JPEGs use a dedicated bounded route; ordinary telemetry stays small",async t=>{
   const f=await fixture(t),p=await phone(f),epoch=(await (await p.request("/v1/commands",{})).json()).photo_epoch;
   const jpeg=await readFile("tests/fixtures/recovery-detail-test.jpg");
@@ -118,9 +130,9 @@ test("larger detailed JPEGs use a dedicated bounded route; ordinary telemetry st
   const response=await p.request("/v1/photos",upload);assert.equal(response.status,200);assert.equal((await response.json()).accepted_photo,photo.id);
   const stored=await f.admin(`/api/devices/${p.id}/photos/${photo.id}`);assert.equal(stored.status,200);assert.deepEqual(Buffer.from(await stored.arrayBuffer()),jpeg);
   assert.equal((await p.request("/v1/photos",upload)).status,200,"retry remains idempotent");
-  assert.equal((await p.request("/v1/telemetry",{battery:50,charging:false,device_owner:false,capabilities:[],photo_epoch:epoch,recovery_photo:photo})).status,413);
+  assert.equal(await declared(f,p,"/v1/telemetry",{battery:50,charging:false,device_owner:false,capabilities:[],photo_epoch:epoch,recovery_photo:photo}),413);
   assert.equal((await p.request("/v1/photos",{...upload,photo:{...photo,jpeg:"A".repeat(Math.ceil(1024*1024/3)*4+1)}})).status,400);
-  assert.equal((await p.request("/v1/photos",{...upload,photo:{...photo,jpeg:"A".repeat(2*1024*1024)}})).status,413);
+  assert.equal(await declared(f,p,"/v1/photos",{...upload,photo:{...photo,jpeg:"A".repeat(2*1024*1024)}}),413);
   const dimensions=Buffer.from(jpeg),frame=dimensions.indexOf(Buffer.from([255,192]));assert.ok(frame>0);dimensions.writeUInt16BE(4096,frame+7);
   assert.equal((await p.request("/v1/photos",{...upload,photo:{...photo,jpeg:dimensions.toString("base64")}})).status,400);
   await f.admin(`/api/devices/${p.id}/photos/${photo.id}`,"DELETE");

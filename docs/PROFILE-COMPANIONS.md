@@ -35,7 +35,7 @@ Each phone supports **eight enabled companions plus its main installation**. Pen
 
 ## Read the phone at a glance
 
-After pairing, **Devices → phone name** shows one phone overview. Its **Android profiles** list names the main profile and each paired companion with a connection badge and, on a multi-profile phone, whether that profile is **Active** or in the **Background**. **Active Android profile** names the profile the server currently judges to be in the foreground, or says **Switching profiles** or **Focus unconfirmed**. The phone count remains one.
+After pairing, **Devices → phone name** shows one phone overview. Its **Android profiles** list names the main profile and each paired companion with a connection badge and, on a multi-profile phone, whether that profile is **Active** or in the **Background**. **Active Android profile** names the profile the server currently judges to be in the foreground, or says **Switching profiles**. While no profile is confirmed in front, for example while the phone is out of contact, it names the profile that was **last active** and how long ago (from 1.1.28; earlier versions said **Focus unconfirmed**). **Check-ins** shows how often the phone checks in and when it last did. The phone count remains one.
 
 ![One phone with Owner as Main and paired Sandbox and Work subprofiles](screenshots/profile-workflow-phone-overview.png)
 
@@ -52,7 +52,7 @@ Connected means reachable; it does not mean an Android user is currently foregro
 
 ## Active profile and targeted actions
 
-**Target for profile commands**, on the phone page, chooses which Android profile receives pictures, recovery messages and diagnostics. **Automatic · active profile** (the default) follows the profile the server judges to be in the foreground. Choosing a profile such as **Sandbox** addresses it explicitly, whatever is in the foreground. An explicit message stays addressed to that profile even if another user becomes active before delivery. Nothing is broadcast to every profile or silently moved to the main user.
+**Target for profile commands**, on the phone page, chooses which Android profile receives pictures, recovery messages and diagnostics. **Automatic · active profile** (the default) follows the profile the server judges to be in the foreground. Choosing a profile such as **Sandbox** addresses it explicitly. Android runs a profile's camera, notifications and checks only while that profile is in front, so from 1.1.28 a request for a profile that is not in front waits until it is (see [Requests that wait for a profile](#requests-that-wait-for-a-profile)). Below the selector, the page says before you send whether the request runs now or waits, and for what. Nothing is broadcast to every profile or silently moved to the main user.
 
 ![Choosing Sandbox as the target sends pictures, messages and diagnostics to it; shared controls stay with the main installation](screenshots/profile-workflow-sandbox-actions.png)
 
@@ -60,14 +60,25 @@ Connected means reachable; it does not mean an Android user is currently foregro
 
 From **1.1.24** each installation reports, in its signed status, whether its Android user is in the foreground and the time its profile last became foreground. It reports a switch promptly when Android's user-switch broadcast reaches it, and otherwise on its next connection cycle. The server then applies these rules:
 
-- The **newest foreground transition** wins, provided its owner's report is under 90 seconds old and still says foreground. An older profile's positive report is never promoted: Android can freeze a background user before it reports leaving, so that claim may be stale.
-- Two profiles claiming the same transition time show **Switching profiles**, and no action is routed until a later report settles it.
-- If the newest transition's owner reports background or goes stale, or nothing has reported recently, the focus is **Focus unconfirmed**. Choose a profile manually.
+- The **newest foreground transition** wins, provided its owner's report is still current and still says foreground. A report is current for two of that installation's command-check intervals, and at least 90 seconds (from 1.1.28; before, always 90 seconds), so a phone on **Battery saver** or **Low power** keeps its focus between check-ins. An older profile's positive report is never promoted: Android can freeze a background user before it reports leaving, so that claim may be stale.
+- Two profiles claiming the same transition time show **Switching profiles**, and requests wait until a later report settles it.
+- If the newest transition's owner reports background or goes stale, or nothing has reported recently, no profile is confirmed in front. The overview shows the **last active** profile as a guess, and requests wait for the next profile the phone reports in front.
 - A background report without a transition time (for example after a service restart) keeps that profile's last known claim and cannot make an older claim current.
 - Apps older than 1.1.24 report foreground without a time. One recent claim is accepted for a picture request, but messages and diagnostics ask you to choose a profile manually until that installation updates. Two such claims are treated as a switch in progress.
-- A command sent to the automatic target carries a **foreground requirement**. The phone checks again when it runs and rejects with "Android switched profiles before this command ran. Check the active profile and retry." instead of acting in the wrong user. An explicit target never depends on focus.
+- A profile command sent to a profile in front carries a **foreground requirement**. The phone checks again when it runs and rejects with "Android switched profiles before this command ran. Check the active profile and retry." instead of acting in the wrong user. From 1.1.28 the server then queues the request again for the same choice, within its original 24 hours, so you do not have to retry.
 
-Detection is limited to what the installations report. A profile whose app is not running cannot announce that it became active, so a switch to it can look like **Focus unconfirmed**, and the previous profile can still look active for up to 90 seconds. These are signed software reports, not hardware attestation.
+Detection is limited to what the installations report. A profile whose app is not running cannot announce that it became active, so a switch to it can look as if no profile is in front, and the previous profile can still look active for up to two check-in intervals. These are signed software reports, not hardware attestation.
+
+### Requests that wait for a profile
+
+From **1.1.28** a picture, recovery message, diagnostics or location request is never refused because of which profile is in front. When it cannot run now, the server holds it:
+
+- **Automatic · active profile** while no profile is confirmed in front: the request runs in whichever profile the phone next reports in front. The page names the last active profile as the likely one. A lost phone that reconnects runs it in the profile that is on screen then.
+- **A chosen profile that is in the background**: the request waits until that profile is active. Buttons say **Run when Sandbox is active** (diagnostics rows say **Run when active**) instead of running at once.
+- A waiting request shows as **queued** in **Recent commands**, with what it waits for and when it expires, and has **Cancel**. It expires after 24 hours. **Stop all Bungee actions** cancels it too. At most ten requests can wait per phone, and one diagnostics request per choice.
+- When the profile it waits for is reported in front, the request goes to that installation with a foreground requirement, and runs at its next check-in. A profile that cannot run it (for example, theft photos are off there) leaves it waiting for another profile.
+
+The phone's reply then appears in **Recent commands** as usual. A request that reaches the phone after Android has switched again is queued once more rather than run in the wrong profile.
 
 Shared sound, flash and lock requests stay on **Phone overview**, addressed to the main installation. Companions cannot claim those capabilities, upload battery or check-in telemetry, or create a separate GPS/battery/network history. The phone's combined photo album labels each image's source profile; a companion view shows only that profile's images.
 
@@ -80,7 +91,7 @@ Android delivers location only to the Android user in the foreground. While you 
 - Each installation collects GPS only while its own Android user is in the foreground. The main installation pauses sampling while another profile is active instead of recording that silence as missed satellites or as the GPS provider being switched off.
 - A companion queues its fixes encrypted on the phone and sends them to the server, which adds them to **the phone's one GPS history**. The newest fix from any profile becomes the phone's last-known location; a delayed older fix fills history without moving the position backwards. Companions never report battery, capabilities or check-ins for the phone.
 - A companion queues GPS under the phone's erase generation, so erasing the phone's GPS also discards fixes still waiting in every profile.
-- **Refresh location** and **Best guess** go to the active companion when the server judges it [active](#how-the-active-profile-is-decided) and it reports GPS support; the request carries a foreground requirement. Otherwise they go to the main installation, which rejects them with an explanation if its user is in the background. The button names the profile it will use.
+- **Refresh location** and **Best guess** go to the active companion when the server judges it [active](#how-the-active-profile-is-decided) and it reports GPS support; the request carries a foreground requirement. Otherwise they go to the main installation, which rejects them with an explanation if its user is in the background. The button names the profile it will use. From 1.1.28, while no profile is confirmed in front, the request [waits](#requests-that-wait-for-a-profile) and goes to whichever profile is reported in front next.
 - Each companion needs its own Android location permission, **Share GPS history** switch and, for GPS after a restart, **Allow all the time**. Android's Location switch is also per user, so turn it on inside each profile.
 - An older server does not accept companion GPS; a 1.1.26 companion detects that and does not collect. Update the server first. Diagnostics from each profile now include its location checks and whether it is the profile collecting GPS.
 
@@ -88,7 +99,7 @@ A profile whose Bungee app is not running cannot collect, and Android may stop b
 
 ### Diagnostics, theft photos and connection profiles in each profile
 
-From **1.1.27** the phone page always shows **Phone diagnostics** with one row per installation. Each row says whether that installation can run diagnostics now, or why not (not connected, recovery commands not approved, out of date). **Run diagnostics** in a row runs the checks in that profile even while another profile is active; **Show report** switches between profiles' latest reports. The server's **App version** check is made for the profile whose report is shown.
+From **1.1.27** the phone page always shows **Phone diagnostics** with one row per installation. Each row says whether that installation can run diagnostics now, or why not (not connected, recovery commands not approved, out of date). **Run diagnostics** in a row runs the checks in that profile; from 1.1.28 a profile in the background offers **Run when active** instead, and the request [waits](#requests-that-wait-for-a-profile) until that profile is in front. **Show report** switches between profiles' latest reports. The server's **App version** check is made for the profile whose report is shown.
 
 ![Phone diagnostics on a phone with three profiles: each row shows readiness and runs that profile's checks, and the server flags Work's out-of-date app](screenshots/profile-workflow-diagnostics.png)
 

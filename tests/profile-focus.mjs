@@ -5,7 +5,7 @@ import { phone } from "./support/phone.mjs";
 
 // How the server decides which Android profile is active, scenario by scenario. The phone supplies a claim
 // (foreground_user plus the time its profile last became foreground); the server never guesses between two.
-const caps = ["locate", "message", "clear_message", "stop_all", "take_picture"];
+const caps = ["locate", "message", "clear_message", "stop_all", "take_picture", "ring"];
 async function household(t) {
   const f = await fixture(t), main = await phone(f, { profiles: true, name: "Owner phone", capabilities: caps });
   const sandbox = await phone(f, { primaryDeviceId: main.id, name: "Sandbox", capabilities: ["message", "clear_message", "stop_all"] });
@@ -74,20 +74,122 @@ test("impossible focus claims are rejected", async t => {
   await sync(main, { foreground_user: true, foreground_since_ms: T, app_version_code: 0 }, 400);
 });
 
-test("commands aimed at the active profile refuse to guess and carry a foreground requirement when they can", async t => {
+test("requests for a profile not confirmed in front wait, then run in the profile that comes to the front", async t => {
   const { f, main, sandbox, work, sync } = await household(t);
-  const send = profile => f.admin(`/api/devices/${main.id}/commands`, "POST", { kind: "message", message: "Please call the household.", profile });
-  assert.equal((await send("active")).status, 409, "no profile has reported foreground");
+  const send = async profile => {
+    const response = await f.admin(`/api/devices/${main.id}/commands`, "POST", { kind: "message", message: "Please call the household.", profile });
+    return { status: response.status, body: response.status === 200 ? await response.json() : null };
+  };
+  const offered = async p => (await (await p.request("/v1/commands", {})).json()).commands;
+  // No profile has reported foreground: the request waits on the server instead of guessing.
+  const waiting = await send("active");
+  assert.equal(waiting.status, 200);
+  assert.equal(waiting.body.status, "held");
+  assert.equal(waiting.body.hold_for, "active");
+  assert.ok(waiting.body.expires - Date.now() / 1000 > 86000, "a held request waits up to a day");
+  assert.deepEqual(await offered(sandbox), []);
+  // Sandbox reports that it is in front: the waiting request goes there, with a foreground recheck.
   await sync(sandbox, { foreground_user: true, foreground_since_ms: T, app_version_code: 40 });
-  const sent = await send("active");
-  assert.equal(sent.status, 200);
-  const offered = (await (await sandbox.request("/v1/commands", {})).json()).commands;
-  assert.equal(offered.length, 1);
-  assert.equal(offered[0].payload.require_foreground, true, "the phone rechecks that this profile is still foreground before acting");
-  assert.deepEqual((await (await work.request("/v1/commands", {})).json()).commands, []);
+  const now = await send("active");
+  assert.equal(now.body.status, "pending");
+  assert.equal(now.body.device_id, sandbox.id);
+  const first = await offered(sandbox);
+  assert.equal(first.length, 2);
+  assert.ok(first.every(c => c.payload.require_foreground === true), "the phone rechecks that this profile is still foreground before acting");
+  assert.deepEqual(await offered(work), []);
+  // Two profiles claiming the same moment is a switch in progress: requests wait again.
   await sync(work, { foreground_user: true, foreground_since_ms: T, app_version_code: 40 });
-  assert.equal((await send("active")).status, 409, "two profiles claiming the same moment is a switch in progress");
-  // An explicit choice never depends on focus.
-  assert.equal((await send(work.id)).status, 200);
+  assert.equal((await send("active")).body.status, "held");
+  // An explicit choice waits for that profile rather than running in the background.
+  const explicit = await send(work.id);
+  assert.equal(explicit.body.status, "held");
+  assert.equal(explicit.body.hold_for, work.id);
   assert.equal((await send("not-a-profile")).status, 404);
+  await sync(work, { foreground_user: true, foreground_since_ms: T + 1, app_version_code: 40 });
+  assert.equal((await offered(work)).length, 2);
+  assert.equal((await offered(sandbox)).length, 2, "requests already offered to Sandbox stay there until it answers");
+});
+
+test("a request that misses its profile because Android switched waits for it again", async t => {
+  const { f, main, sandbox, sync } = await household(t);
+  await sync(sandbox, { foreground_user: true, foreground_since_ms: T, app_version_code: 40 });
+  const sent = await (await f.admin(`/api/devices/${main.id}/commands`, "POST", { kind: "message", message: "Please call the household.", profile: "active" })).json();
+  const [command] = (await (await sandbox.request("/v1/commands", {})).json()).commands;
+  assert.equal(command.id, sent.id);
+  const result = "Android switched profiles before this command ran. Check the active profile and retry.";
+  const ack = await (await sandbox.request("/v1/ack", { id: command.id, status: "rejected", result })).json();
+  assert.equal(ack.settled, true);
+  const listed = (await (await f.admin("/api/devices")).json()).commands.filter(c => c.kind === "message");
+  assert.deepEqual(listed.map(c => c.status).sort(), ["held", "rejected"]);
+  assert.equal(listed.find(c => c.status === "rejected").result, result, "the phone's own result stays as sent");
+  assert.equal(listed.find(c => c.status === "held").hold_for, "active");
+  // Other rejections are final.
+  const again = await (await f.admin(`/api/devices/${main.id}/commands`, "POST", { kind: "message", message: "Second.", profile: "active" })).json();
+  await sync(sandbox, { foreground_user: true, foreground_since_ms: T, app_version_code: 40 });
+  const offered = (await (await sandbox.request("/v1/commands", {})).json()).commands;
+  assert.ok(offered.some(c => c.id === again.id));
+  await sandbox.request("/v1/ack", { id: again.id, status: "rejected", result: "Permission or local consent was revoked" });
+  const held = (await (await f.admin("/api/devices")).json()).commands.filter(c => c.status === "held");
+  assert.equal(held.length, 0, "the first request was released again and nothing new waits");
+});
+
+test("held requests can be canceled and stop waiting after a day", async t => {
+  const { f, main, sandbox, sync } = await household(t);
+  const hold = async () => (await (await f.admin(`/api/devices/${main.id}/commands`, "POST", { kind: "message", message: "Hello.", profile: "active" })).json());
+  const canceled = await hold();
+  assert.equal((await f.admin(`/api/devices/${canceled.device_id}/commands/${canceled.id}`, "DELETE")).status, 200);
+  const expired = await hold();
+  f.sql("UPDATE commands SET expires=? WHERE id=?", [Math.floor(Date.now() / 1000) - 1, expired.id]);
+  const statuses = Object.fromEntries((await (await f.admin("/api/devices")).json()).commands.map(c => [c.id, c.status]));
+  assert.equal(statuses[canceled.id], "canceled");
+  assert.equal(statuses[expired.id], "expired");
+  await sync(sandbox, { foreground_user: true, foreground_since_ms: T, app_version_code: 40 });
+  assert.deepEqual((await (await sandbox.request("/v1/commands", {})).json()).commands, []);
+});
+
+test("a location request waits for the profile in front while the phone is quiet", async t => {
+  const { f, main, sync } = await household(t);
+  const held = await (await f.admin(`/api/devices/${main.id}/commands`, "POST", { kind: "locate" })).json();
+  assert.equal(held.status, "held");
+  assert.deepEqual((await (await main.request("/v1/commands", {})).json()).commands, []);
+  await sync(main, { foreground_user: true, foreground_since_ms: T, app_version_code: 40 });
+  const offered = (await (await main.request("/v1/commands", {})).json()).commands;
+  assert.deepEqual(offered.map(c => c.id), [held.id]);
+});
+
+test("freshness and command lifetimes follow each installation's check-in interval", async t => {
+  const { f, main, sandbox, sync, focus } = await household(t);
+  const lowPower = { command_check_s: 300, gps_sample_s: 900, gps_upload_s: 900, status_s: 900 };
+  assert.equal((await f.admin(`/api/devices/${main.id}/connection`, "POST", { expected_revision: 0, settings: { profile: "low_power", intervals: lowPower } })).status, 200);
+  const report = { revision: 1, source: "household", profile: "low_power", effective: lowPower, reported_at: Math.floor(Date.now() / 1000),
+    sources: { command_check_s: "household", gps_sample_s: "household", gps_upload_s: "household", status_s: "household" } };
+  await sync(sandbox, { foreground_user: true, foreground_since_ms: T, app_version_code: 43, connection_policy: report });
+  const listed = async () => (await (await f.admin("/api/devices")).json()).devices[0];
+  const profile = (await listed()).profiles.find(p => p.id === sandbox.id);
+  assert.equal(profile.check_interval_s, 300);
+  assert.equal(profile.contact_window_s, 600);
+  // Four minutes without a check-in is normal at five-minute intervals.
+  const age = seconds => f.sql("UPDATE devices SET management_report_at=management_report_at-?,last_contact=last_contact-? WHERE id=?", [seconds, seconds, sandbox.id]);
+  age(240);
+  assert.equal((await focus()).id, sandbox.id);
+  // Two missed check-ins: no longer confirmed, but remembered as the last active profile.
+  age(400);
+  assert.deepEqual(await focus(), { state: "unknown" });
+  const last = (await listed()).last_active;
+  assert.equal(last.id, sandbox.id);
+  assert.ok(Math.floor(Date.now() / 1000) - last.at < 5, "the time the profile was last reported in front");
+  // The main installation has not reported its own interval and follows the household setting.
+  const ring = await (await f.admin(`/api/devices/${main.id}/commands`, "POST", { kind: "ring" })).json();
+  const lifetime = ring.expires - Math.floor(Date.now() / 1000);
+  assert.ok(lifetime >= 655 && lifetime <= 660, `a command waits two check-ins plus a minute (${lifetime} s)`);
+});
+
+test("a refused report is kept with its reason until a report is accepted", async t => {
+  const { f, sandbox, sync } = await household(t);
+  await sync(sandbox, { foreground_user: true, foreground_since_ms: 0, app_version_code: 40 }, 400);
+  const refused = async () => (await (await f.admin("/api/devices")).json()).devices[0].profiles.find(p => p.id === sandbox.id);
+  assert.equal((await refused()).report_error, "Invalid profile foreground or diagnostics report");
+  assert.ok((await refused()).report_error_at > 0);
+  await sync(sandbox, { foreground_user: true, foreground_since_ms: T, app_version_code: 40 });
+  assert.equal((await refused()).report_error, null);
 });

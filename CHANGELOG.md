@@ -2,6 +2,18 @@
 
 Versions come from [`release.json`](release.json). Published APK assets include `build.json` with the exact source commit, version code, SHA-256 and signing certificate. Update the server before the matching phone app.
 
+## 1.1.28 — Android code 44
+
+**Update the server.** The phone app is unchanged apart from its version, so a 1.1.27 phone works with a 1.1.28 server; the server's **App version** check asks for 1.1.28 until it is installed in each profile.
+
+- **Requests wait for a profile instead of being refused.** On a phone with Android profiles, a picture, recovery message, diagnostics or location request was refused while no profile was confirmed in front, and a request for a profile in the background was sent to it anyway, where Android would not run it. Now such a request waits on the server. **Automatic · active profile** runs in whichever profile the phone next reports in front, so a lost phone that reconnects runs it in the profile on screen. A chosen profile in the background runs it once that profile is active. Before you send, the page says whether a request runs now or waits, and for what (**Run when Sandbox is active**, **Run when the phone reconnects**). A waiting request is listed as **queued** in **Recent commands** with **Cancel**, expires after 24 hours, and is canceled by **Stop all Bungee actions**. If Android switches profiles before a request runs, the server queues it again instead of reporting a failure. See [Requests that wait for a profile](docs/PROFILE-COMPANIONS.md#requests-that-wait-for-a-profile).
+- **Last active profile.** While no profile is confirmed in front, **Active Android profile** names the profile that was last active and how long ago, instead of **Focus unconfirmed**. The phone overview also shows **Check-ins**: how often the phone checks in and when it last did.
+- **Freshness follows each phone's check-in interval.** The dashboard and server treated a phone as out of contact, its focus as unconfirmed and its camera report as old after 90 to 180 seconds, whatever its connection profile. With **Battery saver** or **Low power** a phone looked lost between normal check-ins. Each installation is now judged by its own interval: current for two command-check intervals, and at least 90 seconds.
+- **Commands no longer expire before a slow phone collects them.** Commands expired five minutes after they were sent, even on a phone that checks in every 30 minutes. A command now waits for two of the phone's command-check intervals plus a minute, and at least five minutes.
+- **Connection table with four columns.** **Device care → Connection & battery** shows **Normally**, **Lost mode**, **Lost mode + haste** and what the phone reports, and highlights the column the phone reports using.
+- **Why a profile shows Not reported.** The connection-profile list now says why an installation has not reported its connection profile: the server refused its last report (with the reason, which the server now records), its last report came from an app older than 1.1.27 (a profile that has not run since the update), it never reported, or it stopped reporting.
+- **Build only.** An oversized phone upload is refused from its declared length before any of it is read, which also removes an intermittent test failure (EPIPE) in the photo upload tests.
+
 ## 1.1.27 — Android code 43
 
 **Update the server first, then the APK in every Android profile.** A 1.1.27 app sends its theft-photo setting and connection profile only when the server says it accepts them; with an older server it keeps its built-in intervals.

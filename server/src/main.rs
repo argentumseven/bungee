@@ -246,7 +246,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route(
             "/v1/photos",
             post(photos::upload)
-                .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024))
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    security::PHOTO_BODY_LIMIT,
+                ))
                 .layer(middleware::from_fn(photos::admission)),
         )
         .route("/v1/commands", post(api::poll))
@@ -259,7 +261,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             app.clone(),
             security::device_source_guard,
         ))
-        .layer(axum::extract::DefaultBodyLimit::max(32 * 1024))
+        .layer(axum::extract::DefaultBodyLimit::max(security::BODY_LIMIT))
+        .layer(middleware::from_fn(security::declared_size))
         .with_state(app.clone());
 
     let device_listener = tokio::net::TcpListener::bind(device_bind).await?;

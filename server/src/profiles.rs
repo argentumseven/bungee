@@ -23,22 +23,79 @@ pub enum Focus {
     Unknown,
 }
 
-pub fn focus(db: &Connection, phone: &str, time: i64) -> rusqlite::Result<Focus> {
+/// Lost mode never checks in less often than this.
+const LOST_CHECK_S: i64 = 15;
+/// A held request waits at most this long for its profile.
+pub const HOLD_S: i64 = 86400;
+/// Results the phone sends when Android switched profiles before a command ran.
+pub const PROFILE_SWITCHED: &[&str] = &[
+    "Android switched profiles before this command ran. Check the active profile and retry.",
+    "This Android profile is inactive. Request a picture in the active profile after enabling theft photos there.",
+];
+
+/// A report stays current for two check-ins, and never less than 90 seconds.
+pub fn contact_window(check_s: i64) -> i64 {
+    (2 * check_s).max(90)
+}
+/// A command waits two check-ins plus a minute, and never less than five minutes.
+pub fn command_ttl(check_s: i64) -> i64 {
+    (2 * check_s + 60).max(300)
+}
+
+/// How often this installation connects: what it last reported, otherwise the household setting.
+pub fn check_interval(db: &Connection, id: &str) -> ApiResult<i64> {
+    let reported: Option<i64> = db
+        .query_row(
+            "SELECT json_extract(management_report,'$.connection_policy.effective.command_check_s') FROM devices WHERE id=?",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    if let Some(seconds) = reported.filter(|s| *s > 0) {
+        return Ok(seconds);
+    }
+    let household = crate::connection::payload(db, id)?;
+    let base = household["intervals"]["command_check_s"]
+        .as_i64()
+        .unwrap_or(LOST_CHECK_S);
+    Ok(if household["lost_mode"].as_bool() == Some(true) {
+        base.min(LOST_CHECK_S)
+    } else {
+        base
+    })
+}
+
+pub fn focus(db: &Connection, phone: &str, time: i64) -> ApiResult<Focus> {
     let mut query = db.prepare(
         "SELECT id,json_extract(management_report,'$.foreground_since_ms'),
-                COALESCE(last_contact>?2 AND management_report_at>?2 AND json_extract(management_report,'$.foreground_user')=1,0)
+                COALESCE(json_extract(management_report,'$.foreground_user')=1,0),
+                COALESCE(last_contact,0),COALESCE(management_report_at,0)
          FROM devices WHERE (id=?1 OR primary_device_id=?1) AND revoked=0 AND public_key IS NOT NULL
          ORDER BY 2 DESC",
     )?;
-    let reports = query
-        .query_map(params![phone, time - 90], |row| {
+    let rows = query
+        .query_map(params![phone], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, Option<i64>>(1)?,
                 row.get::<_, bool>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
+    // Each installation is judged by its own check-in interval: a battery-saving phone that
+    // checks in every five minutes is not "unconfirmed" between check-ins.
+    let mut reports = Vec::with_capacity(rows.len());
+    for (id, since, foreground, contact, reported) in rows {
+        let cutoff = time - contact_window(check_interval(db, &id)?);
+        reports.push((
+            id,
+            since,
+            foreground && contact > cutoff && reported > cutoff,
+        ));
+    }
     let mut legacy = reports
         .iter()
         .filter(|(_, since, active)| since.is_none() && *active);
@@ -70,48 +127,106 @@ pub fn focus(db: &Connection, phone: &str, time: i64) -> rusqlite::Result<Focus>
     }
 }
 
+/// The installation that most recently reported its Android profile in front, and when. While
+/// the phone is quiet this is the best guess of what is on screen.
+/// Records which profile is confirmed in front, so the dashboard can name it once the phone goes
+/// quiet. A positive report that focus overrules, such as a delayed older claim, is not recorded.
+pub fn observe_focus(db: &Connection, member: &str) -> ApiResult<()> {
+    let Some(phone) = gps_owner(db, member)? else {
+        return Ok(());
+    };
+    if let Focus::Active { id, .. } = focus(db, &phone, now())? {
+        db.execute(
+            "UPDATE devices SET foreground_seen_at=? WHERE id=?",
+            params![now(), id],
+        )?;
+    }
+    Ok(())
+}
+
+pub fn last_active(db: &Connection, phone: &str) -> rusqlite::Result<Option<(String, i64)>> {
+    db.query_row(
+        "SELECT id,foreground_seen_at FROM devices WHERE (id=?1 OR primary_device_id=?1) AND revoked=0
+         AND public_key IS NOT NULL AND foreground_seen_at IS NOT NULL
+         -- Within one second, the newer Android foreground transition was in front last.
+         ORDER BY foreground_seen_at DESC,json_extract(management_report,'$.foreground_since_ms') DESC LIMIT 1",
+        [phone],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
+pub enum Target {
+    /// Deliver to this installation now. `foreground`: it must still be in front when it runs.
+    /// `wanted`: the profile choice, kept so a request that misses its profile can wait again.
+    Now {
+        id: String,
+        foreground: bool,
+        wanted: Option<String>,
+    },
+    /// Wait for "active" (whichever profile is in front next) or one profile's id.
+    Hold(String),
+}
+
+fn multi_profile(db: &Connection, phone: &str) -> ApiResult<bool> {
+    db.query_row(
+        "SELECT profiles_enabled FROM devices WHERE id=? AND primary_device_id IS NULL AND revoked=0 AND public_key IS NOT NULL",
+        [phone],
+        |row| row.get::<_, bool>(0),
+    )
+    .optional()?
+    .ok_or(Error(StatusCode::NOT_FOUND, "Paired phone not found"))
+}
+
+pub fn has_capability(db: &Connection, id: &str, kind: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND revoked=0 AND public_key IS NOT NULL
+         AND EXISTS(SELECT 1 FROM json_each(capabilities) WHERE value=?2))",
+        params![id, kind],
+        |row| row.get(0),
+    )
+}
+
 pub fn command_target(
     db: &Connection,
     phone: String,
     selection: Option<&str>,
     kind: &str,
-) -> ApiResult<(String, bool)> {
+) -> ApiResult<Target> {
+    let now_for = |id: String, foreground: bool, wanted: Option<&str>| Target::Now {
+        id,
+        foreground,
+        wanted: wanted.map(str::to_owned),
+    };
     let Some(selection) = selection else {
         if LOCATION_ACTIONS.contains(&kind) {
             return location_target(db, phone, kind);
         }
-        return Ok((phone, false));
+        return Ok(now_for(phone, false, None));
     };
     if !PROFILE_ACTIONS.contains(&kind) {
         return Err(bad("This command uses the main installation"));
     }
-    let multi = db.query_row(
-        "SELECT profiles_enabled FROM devices WHERE id=? AND primary_device_id IS NULL AND revoked=0 AND public_key IS NOT NULL",
-        [&phone], |row| row.get::<_, bool>(0),
-    ).optional()?.ok_or(Error(StatusCode::NOT_FOUND, "Paired phone not found"))?;
+    let multi = multi_profile(db, &phone)?;
     if selection == "active" {
         if !multi {
-            return Ok((phone, false));
+            return Ok(now_for(phone, false, None));
         }
         return match focus(db, &phone, now())? {
             Focus::Active {
                 id,
                 since_ms: Some(_),
-            } => Ok((id, true)),
+            } => Ok(now_for(id, true, Some("active"))),
             // The existing camera command independently verifies foreground on the phone.
-            Focus::Active { id, since_ms: None } if kind == "take_picture" => Ok((id, false)),
+            Focus::Active { id, since_ms: None } if kind == "take_picture" => {
+                Ok(now_for(id, false, Some("active")))
+            }
             Focus::Active { .. } => Err(Error(
                 StatusCode::CONFLICT,
                 "Choose a profile manually until the active installation reports foreground support",
             )),
-            Focus::Switching => Err(Error(
-                StatusCode::CONFLICT,
-                "Android profile switch in progress",
-            )),
-            Focus::Unknown => Err(Error(
-                StatusCode::CONFLICT,
-                "No linked Android profile has reported foreground recently",
-            )),
+            // Nothing is confirmed in front: wait, then run in whichever profile is in front.
+            Focus::Switching | Focus::Unknown => Ok(Target::Hold("active".into())),
         };
     }
     let member: bool = db.query_row(
@@ -126,13 +241,29 @@ pub fn command_target(
             "Profile is not paired to this phone",
         ));
     }
-    Ok((selection.to_owned(), false))
+    if !multi {
+        return Ok(now_for(selection.to_owned(), false, None));
+    }
+    // Android gives a profile's GPS, camera and notifications only while it is in front,
+    // so a request for another profile waits until that profile is active.
+    match focus(db, &phone, now())? {
+        Focus::Active {
+            id,
+            since_ms: Some(_),
+        } if id == selection => Ok(now_for(id, true, Some(selection))),
+        // An installation without foreground reports keeps its earlier behaviour.
+        Focus::Active { id, since_ms: None } if id == selection => {
+            Ok(now_for(id, false, Some(selection)))
+        }
+        _ => Ok(Target::Hold(selection.to_owned())),
+    }
 }
 
 /// Android delivers GPS only to the foreground user, so the main installation cannot take a fix
 /// while another profile is active. A phone-level location request then goes to that active
 /// companion when it reports GPS support, and the phone rechecks foreground before collecting.
-fn location_target(db: &Connection, phone: String, kind: &str) -> ApiResult<(String, bool)> {
+/// While no profile is confirmed in front the request waits for the next one that is.
+fn location_target(db: &Connection, phone: String, kind: &str) -> ApiResult<Target> {
     let multi = db
         .query_row(
             "SELECT profiles_enabled FROM devices WHERE id=? AND primary_device_id IS NULL AND revoked=0",
@@ -142,25 +273,148 @@ fn location_target(db: &Connection, phone: String, kind: &str) -> ApiResult<(Str
         .optional()?
         .unwrap_or(false);
     if !multi {
-        return Ok((phone, false));
+        return Ok(Target::Now {
+            id: phone,
+            foreground: false,
+            wanted: None,
+        });
     }
-    if let Focus::Active {
-        id,
-        since_ms: Some(_),
-    } = focus(db, &phone, now())?
-        && id != phone
-    {
-        let capable: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND primary_device_id=?2 AND revoked=0
-             AND public_key IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(capabilities) WHERE value=?3))",
-            params![id, phone, kind],
-            |row| row.get(0),
-        )?;
-        if capable {
-            return Ok((id, true));
+    match focus(db, &phone, now())? {
+        Focus::Active {
+            id,
+            since_ms: Some(_),
+        } => location_route(db, &phone, &id, kind),
+        Focus::Active { .. } => Ok(Target::Now {
+            id: phone,
+            foreground: false,
+            wanted: None,
+        }),
+        Focus::Switching | Focus::Unknown => Ok(Target::Hold("active".into())),
+    }
+}
+
+fn location_route(db: &Connection, phone: &str, active: &str, kind: &str) -> ApiResult<Target> {
+    let companion: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM devices WHERE id=? AND primary_device_id=?)",
+        params![active, phone],
+        |row| row.get(0),
+    )?;
+    Ok(if companion && has_capability(db, active, kind)? {
+        Target::Now {
+            id: active.to_owned(),
+            foreground: true,
+            wanted: Some("active".into()),
         }
+    } else {
+        Target::Now {
+            id: phone.to_owned(),
+            foreground: false,
+            wanted: None,
+        }
+    })
+}
+
+/// Hands held requests to the installation now in front. Called whenever an installation of the
+/// phone connects or reports, so a request runs at the first chance after the phone comes back.
+pub fn release_held(db: &Connection, member: &str) -> ApiResult<()> {
+    let Some(phone) = gps_owner(db, member)? else {
+        return Ok(());
+    };
+    let held = db
+        .prepare("SELECT id,kind,payload,hold_for FROM commands WHERE device_id=? AND status='held' AND expires>? ORDER BY created")?
+        .query_map(params![phone, now()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    if held.is_empty() {
+        return Ok(());
     }
-    Ok((phone, false))
+    let Focus::Active {
+        id: active,
+        since_ms,
+    } = focus(db, &phone, now())?
+    else {
+        return Ok(());
+    };
+    for (command, kind, payload, hold_for) in held {
+        let target = if hold_for == "active" && LOCATION_ACTIONS.contains(&kind.as_str()) {
+            if since_ms.is_some() {
+                location_route(db, &phone, &active, &kind)?
+            } else {
+                Target::Now {
+                    id: phone.clone(),
+                    foreground: false,
+                    wanted: None,
+                }
+            }
+        } else if hold_for == "active" || hold_for == active {
+            if since_ms.is_none() && hold_for == "active" && kind != "take_picture" {
+                continue;
+            }
+            Target::Now {
+                id: active.clone(),
+                foreground: since_ms.is_some(),
+                wanted: None,
+            }
+        } else {
+            continue;
+        };
+        let Target::Now {
+            id: target,
+            foreground,
+            ..
+        } = target
+        else {
+            continue;
+        };
+        // A profile that cannot do this keeps waiting: another profile may come to the front.
+        if !has_capability(db, &target, &kind)? {
+            continue;
+        }
+        let mut payload: Value =
+            serde_json::from_str(&payload).unwrap_or_else(|_| serde_json::json!({}));
+        if foreground {
+            payload["require_foreground"] = Value::Bool(true);
+        }
+        let expires = now() + command_ttl(check_interval(db, &target)?);
+        db.execute(
+            "UPDATE commands SET device_id=?,status='pending',payload=?,expires=? WHERE id=? AND status='held'",
+            params![target, payload.to_string(), expires, command],
+        )?;
+    }
+    Ok(())
+}
+
+/// A profile request that missed its profile waits again, within its original 24 hours.
+/// Returns the new request's id.
+pub fn requeue(db: &Connection, command: &str) -> ApiResult<Option<String>> {
+    let row: Option<(String, String, String, Option<String>, i64)> = db
+        .query_row(
+            "SELECT device_id,kind,payload,hold_for,created FROM commands WHERE id=?",
+            [command],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?;
+    let Some((device, kind, payload, Some(hold_for), created)) = row else {
+        return Ok(None);
+    };
+    if created + HOLD_S <= now() {
+        return Ok(None);
+    }
+    let Some(phone) = gps_owner(db, &device)? else {
+        return Ok(None);
+    };
+    let mut payload: Value =
+        serde_json::from_str(&payload).unwrap_or_else(|_| serde_json::json!({}));
+    if let Some(object) = payload.as_object_mut() {
+        object.remove("require_foreground");
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    db.execute(
+        "INSERT INTO commands(id,device_id,kind,payload,created,expires,status,hold_for) VALUES(?,?,?,?,?,?,'held',?)",
+        params![id, phone, kind, payload.to_string(), created, created + HOLD_S, hold_for],
+    )?;
+    Ok(Some(id))
 }
 
 /// GPS history belongs to the phone: a companion's fixes extend its main installation's history

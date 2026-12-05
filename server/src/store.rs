@@ -69,6 +69,8 @@ fn initialize(db: &Connection) -> rusqlite::Result<()> {
         ("canceled_at", "INTEGER"),
         ("diagnostic_checks", "TEXT"),
         ("canceled_after_offer", "INTEGER NOT NULL DEFAULT 0"),
+        // A held command waits for "active" (whichever profile is in front) or one profile's id.
+        ("hold_for", "TEXT"),
     ] {
         if !command_columns.iter().any(|c| c == name) {
             tx.execute(
@@ -105,6 +107,11 @@ fn initialize(db: &Connection) -> rusqlite::Result<()> {
         ("profile_fingerprint", "TEXT"),
         ("runtime_required", "INTEGER NOT NULL DEFAULT 0"),
         ("management_report_at", "INTEGER"),
+        // When this installation last reported that its Android profile was in front.
+        ("foreground_seen_at", "INTEGER"),
+        // Why the newest report from this installation was refused, so the dashboard can say so.
+        ("report_error", "TEXT"),
+        ("report_error_at", "INTEGER"),
     ] {
         if !columns.iter().any(|c| c == name) {
             tx.execute(

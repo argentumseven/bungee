@@ -1,6 +1,8 @@
 /** Connection & battery profile rules. The server sends the presets, limits and overrides;
  * these functions apply them the same way the phone does, so the dashboard can show one
  * effective configuration and notice when a phone reports something else. */
+import { current, elapsed, type Freshness } from "./freshness.ts";
+
 export const SETTING_KEYS = ["command_check_s", "gps_sample_s", "gps_upload_s", "status_s"] as const;
 export type SettingKey = typeof SETTING_KEYS[number];
 export type Intervals = Record<SettingKey, number>;
@@ -89,4 +91,39 @@ export function agreement(household: Settings, revision: number, reported: Repor
   const expected = resolve(household.intervals, "household", lost, haste, rules);
   const keys = SETTING_KEYS.filter(key => expected.intervals[key] !== reported.effective[key]);
   return keys.length ? { state: "mismatch", keys } : { state: "applied" };
+}
+
+/** The first Android version code that reports its connection profile (Bungee 1.1.27). */
+export const CONNECTION_PROFILE_CODE = 43;
+
+export type ReportingInstallation = {
+  last_contact?: number | null;
+  last_seen?: number | null;
+  management_report_at?: number | null;
+  management?: null | { app_version_code?: number | null; connection_policy?: Reported | null };
+  report_error?: string | null;
+  report_error_at?: number | null;
+} & Freshness;
+
+/**
+ * Why an installation has not reported a connection profile, from what the server knows about
+ * its last report. A profile that is not running sends nothing, so an update installed in every
+ * profile only shows once each profile has run the new app.
+ */
+export function notReported(p: ReportingInstallation, now: number): string {
+  const ago = (at: number) => elapsed(Math.max(0, now - at));
+  const lastReport = p.management_report_at;
+  if (p.report_error && p.report_error_at != null && (lastReport == null || p.report_error_at >= lastReport)) {
+    return `The server refused this profile’s last report ${ago(p.report_error_at)}: ${p.report_error}. Update Bungee in this profile and open it once.`;
+  }
+  if (lastReport == null) return "This profile has never sent a status report. Open Bungee in it and let it connect.";
+  const code = p.management?.app_version_code;
+  if (code == null || code < CONNECTION_PROFILE_CODE) {
+    const app = code == null ? "an app from before version reporting" : `version code ${code}`;
+    return `Its last report, ${ago(lastReport)}, came from ${app}, which predates connection profiles. If the update is installed, this profile has not run it yet: open Bungee in it once.`;
+  }
+  if (!current(p, now, p.last_contact ?? p.last_seen)) {
+    return `No report since ${ago(lastReport)}. A profile that is not running cannot report; open Bungee in it to refresh.`;
+  }
+  return "Its reports leave out the connection profile. Open Bungee in this profile and check App updates.";
 }

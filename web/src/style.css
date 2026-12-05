@@ -1912,7 +1912,9 @@ select:not(:disabled):hover { border-color: var(--accent-border); }
 .connection-custom { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; margin-bottom: 14px; }
 .connection-custom label { display: grid; gap: 6px; margin: 0; font-size: 12px; font-weight: 600; }
 .connection-table { display: grid; margin: 6px 0 10px; border-top: 1px solid var(--border); }
-.connection-row { display: grid; grid-template-columns: 1.4fr 1fr 1.2fr 1fr; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
+.connection-row { display: grid; grid-template-columns: 1.3fr repeat(4, 1fr); gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
+.connection-row .in-effect { background: var(--accent-soft); border-radius: 6px; margin: -5px -5px; padding: 5px; }
+.connection-row .connection-span { grid-column: 2 / -1; }
 .connection-row.heading { color: var(--muted); font-size: 11px; font-weight: 600; }
 .connection-row [role="rowheader"] { font-weight: 600; }
 .connection-row small { display: block; color: var(--muted); font-size: 11px; }
@@ -1928,6 +1930,8 @@ select:not(:disabled):hover { border-color: var(--accent-border); }
   .connection-row { grid-template-columns: 1fr 1fr; }
   .connection-row.heading { display: none; }
   .connection-row [role="rowheader"] { grid-column: 1 / -1; }
+  .connection-row [role="cell"][data-label]::before { content: attr(data-label); display: block; color: var(--muted); font-size: 10px; }
+  .connection-row .connection-span { grid-column: 1 / -1; }
 }
 .care-card .panel-heading {
   min-height: 0;
@@ -2183,6 +2187,8 @@ select:not(:disabled):hover { border-color: var(--accent-border); }
 .vpn-note { display: block; color: var(--warning); }
 .command-row .text-button { font-size: 12px; }
 .command-status.canceled { background: var(--muted); color: var(--surface); }
+.command-status.held { background: var(--warning-soft); color: var(--warning); }
+.command-target p.command-waits { color: var(--warning); }
 
 .tracking-tabs {display:flex;flex-wrap:wrap;gap:6px;padding:6px;margin-bottom:22px;border:1px solid var(--border);border-radius:12px;background:var(--soft)}
 .tracking-tabs button {flex:1 1 130px;justify-content:center;min-height:42px;border-radius:8px;font-size:12px;font-weight:600;white-space:normal}

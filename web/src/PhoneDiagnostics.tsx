@@ -2,17 +2,21 @@ import { useEffect, useState } from "react";
 import { Activity, Check, CircleAlert, Info } from "lucide-react";
 import { api } from "./api";
 import { attentionCount, diagnosticsReadiness, type Check as DiagnosticCheck, type DiagnosticsInstallation, type Release } from "./diagnosticsReadiness";
+import { heldLabel, requestTiming, type QueuePhone } from "./profileQueue";
 
 type Report = {
   id: string; status: string; created: number; expires: number; device_id: string;
   received_at: number | null; result: string | null; checks: DiagnosticCheck[] | null; profile_name: string;
+  /** Set while the request waits on the server: "active" or the profile it waits for. */
+  hold_for?: string | null;
 };
 type Response = { report: Report | null; device_id: string; server_checks: DiagnosticCheck[] };
-export type DiagnosticRequest = Pick<Report, "id" | "expires"> & { phoneId: string; deviceId: string; profileName: string; created: number };
+/** A request just sent. deviceId is absent while it waits for whichever profile is in front. */
+export type DiagnosticRequest = Pick<Report, "id" | "expires" | "created"> & { phoneId: string; deviceId?: string; profileName: string; holdFor?: string };
 type Installation = DiagnosticsInstallation & { name: string };
 
 export function PhoneDiagnostics({ phone, installations, request, pending, now, busy, release, onRun }: {
-  phone: { id: string; profiles_enabled?: boolean };
+  phone: QueuePhone;
   /** The main installation first, then linked profiles. Names are display names. */
   installations: Installation[];
   request?: DiagnosticRequest;
@@ -50,12 +54,14 @@ export function PhoneDiagnostics({ phone, installations, request, pending, now, 
   const report = data?.report ?? null;
   const showRequest = request && (!selected || selected === request.deviceId) && report?.id !== request.id && (!report || report.created <= request.created);
   const displayed = showRequest
-    ? { ...request, device_id: request.deviceId, profile_name: request.profileName, status: request.expires <= now ? "expired" : "pending", received_at: null, result: null, checks: null } : report;
+    ? { ...request, device_id: request.deviceId, profile_name: request.profileName, hold_for: request.holdFor,
+      status: request.expires <= now ? "expired" : request.holdFor ? "held" : "pending", received_at: null, result: null, checks: null } : report;
   const evaluated = installations.find(p => p.id === (displayed?.device_id ?? data?.device_id));
   const serverChecks = data?.server_checks ?? [];
   const attention = attentionCount(displayed?.checks, serverChecks);
-  const waiting = displayed && ["pending", "delivered"].includes(displayed.status);
+  const waiting = displayed && ["pending", "delivered", "held"].includes(displayed.status);
   const multiple = installations.length > 1;
+  const nameOf = (id: string) => installations.find(p => p.id === id)?.name ?? "this profile";
   return <section className="panel care-card diagnostics-report" id="phone-diagnostics" aria-labelledby="diagnostics-heading" tabIndex={-1}>
     <div className="panel-heading">
       <h2 id="diagnostics-heading"><Activity size={18} /> Phone diagnostics</h2>
@@ -66,27 +72,29 @@ export function PhoneDiagnostics({ phone, installations, request, pending, now, 
       {installations.map(p => {
         const readiness = diagnosticsReadiness(p, now, release);
         const waitingHere = pending.includes(p.id);
+        const timing = requestTiming(phone, p.id, nameOf, now);
         const viewing = (selected ?? displayed?.device_id ?? data?.device_id) === p.id;
         return <li key={p.id} className={viewing ? "selected" : undefined}>
           <div>
             <strong>{p.name}{multiple && p.id === phone.id && <small className="profile-role">Main</small>}</strong>
-            <small>{waitingHere ? "Request waiting for this installation." : readiness.detail}</small>
+            <small>{waitingHere ? "Request waiting for this installation." : readiness.ready && !timing.now ? `Not the active profile. Runs when ${p.name} is in front.` : readiness.detail}</small>
           </div>
           <div className="diagnostics-installation-actions">
             {multiple && <button type="button" className="secondary" aria-pressed={viewing} onClick={() => setSelected(p.id)}>
               {viewing ? "Showing report" : "Show report"}<span className="sr-only"> for {p.name}</span>
             </button>}
             <button type="button" className="secondary" disabled={busy || !readiness.ready || waitingHere} onClick={() => onRun(p.id)}>
-              Run diagnostics<span className="sr-only"> in {p.name}</span>
+              {multiple ? timing.now ? "Run diagnostics" : "Run when active" : "Run diagnostics"}<span className="sr-only"> in {p.name}</span>
             </button>
           </div>
         </li>;
       })}
     </ul>
-    {multiple && <p className="fine">Each Android profile runs its own checks. The main installation reports phone-wide settings such as battery, network and storage. A chosen profile runs its checks whether or not it is the active profile.</p>}
+    {multiple && <p className="fine">Each Android profile runs its own checks. The main installation reports phone-wide settings such as battery, network and storage. Android runs a profile’s checks only while that profile is in front, so a request for another profile waits until it is active. A waiting request expires after 24 hours and can be canceled under Recent commands.</p>}
     <div role="status" className="diagnostics-status">
       {!displayed ? <p>No diagnostics report{evaluated ? ` from ${evaluated.name}` : ""} in the last 24 hours. Run diagnostics while the phone is connected.</p>
-        : waiting ? <p>{displayed.status === "delivered" ? "The phone received the request. Waiting for its report." : `Waiting for ${displayed.profile_name} to connect and run the checks.`} Request expires at {new Date(displayed.expires * 1000).toLocaleTimeString()}.</p>
+        : waiting ? <p>{displayed.status === "held" ? `Queued. ${heldLabel(displayed.hold_for, nameOf)}.`
+          : displayed.status === "delivered" ? "The phone received the request. Waiting for its report." : `Waiting for ${displayed.profile_name} to connect and run the checks.`} Request expires {displayed.status === "held" ? new Date(displayed.expires * 1000).toLocaleString() : `at ${new Date(displayed.expires * 1000).toLocaleTimeString()}`}.</p>
         : displayed.checks && displayed.received_at ? <p>{displayed.profile_name} reported in at <time dateTime={new Date(displayed.received_at * 1000).toISOString()}>{new Date(displayed.received_at * 1000).toLocaleString()}</time>.</p>
         : <p>{displayed.status === "expired" ? "The request expired before a report came back. Retry when the phone is connected." : displayed.result || "The phone did not return a report."}</p>}
     </div>

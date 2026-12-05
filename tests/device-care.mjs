@@ -53,7 +53,7 @@ test("reports show whether the household setting, a phone choice or an unexplain
   assert.deepEqual(agreement(household, 2, reported({ effective: { ...lowPower, command_check_s: 15 } }), rules), { state: "mismatch", keys: ["command_check_s"] });
 });
 
-test("diagnostics readiness names out-of-date installations and does not depend on focus", () => {
+test("diagnostics readiness names out-of-date installations; when it runs is decided by focus separately", () => {
   const release = { version: "1.1.27", code: 43 };
   const p = extra => ({ id: "a", enrolled: true, last_contact: 1000, capabilities: [], management: { recovery_consent: true, app_version_code: 43 }, ...extra });
   assert.equal(diagnosticsReadiness(p({ capabilities: ["diagnostics"] }), 1000, release).ready, true);

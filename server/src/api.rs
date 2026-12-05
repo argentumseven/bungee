@@ -171,8 +171,8 @@ pub async fn devices(State(app): State<App>, headers: HeaderMap) -> ApiResult<Js
     let db = app.db.lock().unwrap();
     // Recovery data survives long outages. Freshness is described by timestamps, not deletion.
     let mut q=db.prepare("SELECT id,name,address,created,last_seen,revoked,telemetry,capabilities,public_key IS NOT NULL,last_location,wg_psk IS NOT NULL,management_report,last_contact,(SELECT MAX(expires) FROM enrollments WHERE device_id=devices.id),wg_key,binding_released,primary_device_id,profiles_enabled,main_profile_name,management_report_at,profile_fingerprint IS NOT NULL,
-        (SELECT conflict_at FROM device_runtimes WHERE device_id=devices.id),runtime_required,last_poll FROM devices ORDER BY created")?;
-    let rows=q.query_map([],|r| {
+        (SELECT conflict_at FROM device_runtimes WHERE device_id=devices.id),runtime_required,last_poll,report_error,report_error_at FROM devices ORDER BY created")?;
+    let mut rows=q.query_map([],|r| {
         let location = r.get::<_,Option<String>>(9)?.and_then(|s|serde_json::from_str::<Value>(&s).ok());
         let mut telemetry = r.get::<_,Option<String>>(6)?.and_then(|s|serde_json::from_str::<Value>(&s).ok());
         // Keep the existing response shape, while storing the latest fix independently.
@@ -197,15 +197,26 @@ pub async fn devices(State(app): State<App>, headers: HeaderMap) -> ApiResult<Js
         "can_purge_binding":!r.get::<_,bool>(15)? && (r.get::<_,bool>(5)? || (!r.get::<_,bool>(8)? && r.get::<_,Option<i64>>(13)?.is_none_or(|v|v<=now()))),
         "preshared_key":r.get::<_,bool>(10)?,
         "management":r.get::<_,Option<String>>(11)?.and_then(|s|serde_json::from_str::<Value>(&s).ok()),
+        "report_error":r.get::<_,Option<String>>(24)?,"report_error_at":r.get::<_,Option<i64>>(25)?,
     }))})?.collect::<Result<Vec<_>,_>>()?;
-    let mut q=db.prepare("SELECT id,device_id,kind,created,expires,status,result,receipt_received_at,canceled_at,canceled_after_offer FROM commands ORDER BY created DESC LIMIT 50")?;
-    let commands=q.query_map([],|r| Ok(json!({"id":r.get::<_,String>(0)?,"device_id":r.get::<_,String>(1)?,"kind":r.get::<_,String>(2)?,"created":r.get::<_,i64>(3)?,"expires":r.get::<_,i64>(4)?,"status":if r.get::<_,i64>(4)?<now() && ["pending","delivered"].contains(&r.get::<_,String>(5)?.as_str()) {"expired".to_owned()} else {r.get(5)?},"result":r.get::<_,Option<String>>(6)?,"receipt_received_at":r.get::<_,Option<i64>>(7)?,"canceled_at":r.get::<_,Option<i64>>(8)?,"canceled_after_offer":r.get::<_,bool>(9)?,"delivery_uncertain":r.get::<_,String>(5)?=="delivered" && r.get::<_,i64>(4)?<now()})))?.collect::<Result<Vec<_>,_>>()?;
+    // Freshness follows each installation's own check-in interval.
+    for row in &mut rows {
+        let check = crate::profiles::check_interval(&db, row["id"].as_str().unwrap_or_default())?;
+        row["check_interval_s"] = json!(check);
+        row["contact_window_s"] = json!(crate::profiles::contact_window(check));
+    }
+    let mut q=db.prepare("SELECT id,device_id,kind,created,expires,status,result,receipt_received_at,canceled_at,canceled_after_offer,hold_for FROM commands ORDER BY created DESC LIMIT 50")?;
+    let commands=q.query_map([],|r| Ok(json!({"id":r.get::<_,String>(0)?,"device_id":r.get::<_,String>(1)?,"kind":r.get::<_,String>(2)?,"created":r.get::<_,i64>(3)?,"expires":r.get::<_,i64>(4)?,"hold_for":r.get::<_,Option<String>>(10)?,"status":if r.get::<_,i64>(4)?<now() && ["pending","delivered","held"].contains(&r.get::<_,String>(5)?.as_str()) {"expired".to_owned()} else {r.get(5)?},"result":r.get::<_,Option<String>>(6)?,"receipt_received_at":r.get::<_,Option<i64>>(7)?,"canceled_at":r.get::<_,Option<i64>>(8)?,"canceled_after_offer":r.get::<_,bool>(9)?,"delivery_uncertain":r.get::<_,String>(5)?=="delivered" && r.get::<_,i64>(4)?<now()})))?.collect::<Result<Vec<_>,_>>()?;
     let time = now();
     let mut devices = crate::profiles::grouped(rows);
     for phone in &mut devices {
         if phone["profiles_enabled"] == true && phone["revoked"] == false {
-            let id = phone["id"].as_str().unwrap();
+            let id = phone["id"].as_str().unwrap().to_owned();
+            let id = id.as_str();
             phone["focus"] = json!(crate::profiles::focus(&db, id, time)?);
+            phone["last_active"] = json!(
+                crate::profiles::last_active(&db, id)?.map(|(id, at)| json!({"id":id,"at":at}))
+            );
         }
     }
     Ok(Json(
@@ -636,8 +647,18 @@ pub async fn command(
         return Err(bad("Recovery messages must contain 1–240 characters"));
     }
     let db = app.db.lock().unwrap();
-    let (id, require_foreground) =
-        crate::profiles::command_target(&db, id, input.profile.as_deref(), &input.kind)?;
+    let phone = id.clone();
+    let (id, require_foreground, wanted) =
+        match crate::profiles::command_target(&db, id, input.profile.as_deref(), &input.kind)? {
+            crate::profiles::Target::Now {
+                id,
+                foreground,
+                wanted,
+            } => (id, foreground, wanted),
+            crate::profiles::Target::Hold(wanted) => {
+                return hold_command(&db, &phone, &input.kind, &text, wanted);
+            }
+        };
     crate::profiles::command_allowed(&db, &id, &input.kind)?;
     let caps: Option<String> = db
         .query_row(
@@ -656,18 +677,18 @@ pub async fn command(
     let tx = db.unchecked_transaction()?;
     if input.kind == "stop_all" {
         // Stop requests bypass a full queue and invalidate old offers in the same commit.
-        tx.execute("UPDATE commands SET status='canceled',canceled_at=?,canceled_after_offer=(status='delivered'),result='Canceled by Stop all actions' WHERE device_id=? AND status IN ('pending','delivered')",params![now(),id])?;
+        tx.execute("UPDATE commands SET status='canceled',canceled_at=?,canceled_after_offer=(status='delivered'),result='Canceled by Stop all actions' WHERE device_id=? AND status IN ('pending','delivered','held')",params![now(),id])?;
         tx.execute("INSERT INTO device_policies(device_id,revision,policy) VALUES(?,1,?) ON CONFLICT(device_id) DO UPDATE SET revision=revision+1,policy=excluded.policy",params![id,serde_json::to_string(&crate::management::Policy::default()).unwrap()])?;
     }
     if input.kind == "diagnostics" {
         let outstanding = tx.query_row(
-            "SELECT id,expires FROM commands WHERE device_id=? AND kind='diagnostics' AND status IN ('pending','delivered') AND expires>? AND COALESCE(json_extract(payload,'$.require_foreground'),0)=? ORDER BY created DESC LIMIT 1",
+            "SELECT id,expires,created FROM commands WHERE device_id=? AND kind='diagnostics' AND status IN ('pending','delivered') AND expires>? AND COALESCE(json_extract(payload,'$.require_foreground'),0)=? ORDER BY created DESC LIMIT 1",
             params![id, now(), require_foreground],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)),
         ).optional()?;
-        if let Some((command, expires)) = outstanding {
+        if let Some((command, expires, created)) = outstanding {
             return Ok(Json(
-                json!({"id":command,"device_id":id,"status":"pending","expires":expires}),
+                json!({"id":command,"device_id":id,"status":"pending","created":created,"expires":expires}),
             ));
         }
     }
@@ -676,16 +697,23 @@ pub async fn command(
         return Err(bad("Too many commands awaiting delivery"));
     }
     let cmd = uuid::Uuid::new_v4().to_string();
+    let created = now();
     let payload = if require_foreground {
         json!({"message":text,"require_foreground":true})
     } else {
         json!({"message":text})
     }
     .to_string();
-    let expires = now() + if input.kind == "stop_all" { 86400 } else { 300 };
+    // A command waits for the phone's next check-in, however long its connection profile makes that.
+    let expires = created
+        + if input.kind == "stop_all" {
+            86400
+        } else {
+            crate::profiles::command_ttl(crate::profiles::check_interval(&tx, &id)?)
+        };
     tx.execute(
-        "INSERT INTO commands(id,device_id,kind,payload,created,expires) VALUES(?,?,?,?,?,?)",
-        params![cmd, id, input.kind, payload, now(), expires],
+        "INSERT INTO commands(id,device_id,kind,payload,created,expires,hold_for) VALUES(?,?,?,?,?,?,?)",
+        params![cmd, id, input.kind, payload, created, expires, wanted],
     )?;
     if input.kind == "stop_all" && !crate::profiles::companion(&tx, &id)? {
         let profiles = tx.prepare("SELECT id FROM devices WHERE primary_device_id=? AND revoked=0 AND public_key IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(capabilities) WHERE value='stop_all')")?
@@ -698,7 +726,67 @@ pub async fn command(
     store::audit(&tx, "command.queued", Some(&id), &input.kind)?;
     tx.commit()?;
     Ok(Json(
-        json!({"id":cmd,"device_id":id,"status":"pending","expires":expires}),
+        json!({"id":cmd,"device_id":id,"status":"pending","created":created,"expires":expires}),
+    ))
+}
+
+/// A request for a profile that is not confirmed in front waits on the server for up to 24 hours,
+/// then goes to that profile (or, for "active", whichever profile is in front) when it reports.
+fn hold_command(
+    db: &rusqlite::Connection,
+    phone: &str,
+    kind: &str,
+    text: &str,
+    wanted: String,
+) -> ApiResult<Json<Value>> {
+    // Held requests are filed under the main installation until a profile takes them.
+    let phone = crate::profiles::gps_owner(db, phone)?
+        .ok_or(Error(StatusCode::NOT_FOUND, "Paired phone not found"))?;
+    let able: bool = if wanted == "active" {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM devices WHERE (id=?1 OR primary_device_id=?1) AND revoked=0 AND public_key IS NOT NULL
+             AND EXISTS(SELECT 1 FROM json_each(capabilities) WHERE value=?2))",
+            params![phone, kind],
+            |r| r.get(0),
+        )?
+    } else {
+        crate::profiles::has_capability(db, &wanted, kind)?
+    };
+    if !able {
+        return Err(bad("The phone has not granted this capability"));
+    }
+    let tx = db.unchecked_transaction()?;
+    if kind == "diagnostics" {
+        let outstanding = tx.query_row(
+            "SELECT id,expires,created FROM commands WHERE device_id=? AND kind='diagnostics' AND status='held' AND hold_for=? AND expires>? ORDER BY created DESC LIMIT 1",
+            params![phone, wanted, now()],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
+        ).optional()?;
+        if let Some((command, expires, created)) = outstanding {
+            return Ok(Json(
+                json!({"id":command,"device_id":phone,"status":"held","hold_for":wanted,"created":created,"expires":expires}),
+            ));
+        }
+    }
+    let held: i64 = tx.query_row(
+        "SELECT count(*) FROM commands WHERE device_id=? AND status='held' AND expires>?",
+        params![phone, now()],
+        |r| r.get(0),
+    )?;
+    if held >= 10 {
+        return Err(bad("Too many requests waiting for a profile"));
+    }
+    let cmd = uuid::Uuid::new_v4().to_string();
+    let created = now();
+    let expires = created + crate::profiles::HOLD_S;
+    tx.execute(
+        "INSERT INTO commands(id,device_id,kind,payload,created,expires,status,hold_for) VALUES(?,?,?,?,?,?,'held',?)",
+        params![cmd, phone, kind, json!({"message":text}).to_string(), created, expires, wanted],
+    )?;
+    store::audit(&tx, "command.held", Some(&phone), kind)?;
+    tx.commit()?;
+    Ok(Json(
+        json!({"id":cmd,"device_id":phone,"status":"held","hold_for":wanted,"created":created,"expires":expires}),
     ))
 }
 pub async fn cancel_command(
@@ -720,7 +808,7 @@ pub async fn cancel_command(
     if status == "canceled" {
         return Ok(Json(json!({"canceled":true})));
     }
-    if !["pending", "delivered"].contains(&status.as_str()) {
+    if !["pending", "delivered", "held"].contains(&status.as_str()) {
         return Err(Error(StatusCode::CONFLICT, "This command already finished"));
     }
     let offered = status == "delivered";
@@ -787,13 +875,19 @@ pub async fn poll(
             params![id, serde_json::to_string(crate::profiles::COMMANDS).unwrap()])?;
     }
     db.execute("UPDATE commands SET status='rejected',result='Disabled by reversibility policy' WHERE device_id=? AND kind='reboot' AND status IN ('pending','delivered')", [&id])?;
+    if !input.only_stop {
+        crate::profiles::release_held(&db, &id)?;
+    }
     let mut q=db.prepare("SELECT id,kind,payload,expires FROM commands WHERE device_id=? AND status IN ('pending','delivered') AND expires>? AND (?=0 OR kind='stop_all') ORDER BY (kind='stop_all') DESC,created LIMIT 10")?;
     let list=q.query_map(params![id,now(),input.only_stop],|r|Ok(json!({"id":r.get::<_,String>(0)?,"kind":r.get::<_,String>(1)?,"payload":serde_json::from_str::<Value>(&r.get::<_,String>(2)?).unwrap_or(json!({})),"expires":r.get::<_,i64>(3)?})))?.collect::<Result<Vec<_>,_>>()?;
     for command in &list {
         db.execute("UPDATE commands SET status='delivered' WHERE id=? AND device_id=? AND status='pending'",params![command["id"].as_str(),id])?;
     }
     // Messages and command results are deleted after 24h; retain only bounded metadata in audit.
-    db.execute("DELETE FROM commands WHERE created<?", [now() - 86400])?;
+    db.execute(
+        "DELETE FROM commands WHERE created<?1 AND expires<?2",
+        params![now() - 86400, now()],
+    )?;
     let epoch = crate::profiles::gps_epoch(&db, &id)?;
     Ok(Json(
         json!({"commands":list,"diagnostics_supported":true,"profile_focus_supported":true,"profile_gps_supported":true,"camera_opt_in_supported":true,"connection_policy_supported":true,"gps_epoch":epoch,"photo_epoch":db.query_row("SELECT photo_epoch FROM devices WHERE id=?",[&id],|r|r.get::<_,String>(0))?,"server_time":now()}),
@@ -906,6 +1000,13 @@ pub async fn ack(
     };
     if disposition == "recorded" {
         store::audit(&db, "command.receipt", Some(&id), &input.status)?;
+        // Android switched profiles before a profile request ran: it waits for its profile again.
+        // The phone's own result stays unchanged so a repeated receipt still settles.
+        if input.status == "rejected"
+            && crate::profiles::PROFILE_SWITCHED.contains(&input.result.as_str())
+        {
+            crate::profiles::requeue(&db, &input.id)?;
+        }
     }
     Ok(Json(
         json!({"accepted":disposition=="recorded","settled":(["recorded","already_terminal"].contains(&disposition)),"receipt_status":disposition,"server_time":received}),

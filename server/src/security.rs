@@ -141,6 +141,29 @@ pub fn rate_limit(app: &App, class: RateClass, key: String, limit: u16) -> ApiRe
     app.limiter.lock().unwrap().check(class, key, limit, now())
 }
 
+/// Largest request body a phone may send, except to the photo route.
+pub const BODY_LIMIT: usize = 32 * 1024;
+/// Largest detailed recovery photo upload, base64 inside signed JSON.
+pub const PHOTO_BODY_LIMIT: usize = 2 * 1024 * 1024;
+
+/// Refuses a body that declares more than its route accepts before reading any of it. A client
+/// that waits for 100 Continue then never sends it, and the connection closes with nothing unread.
+pub async fn declared_size(req: Request, next: Next) -> Response {
+    let limit = if req.uri().path() == "/v1/photos" {
+        PHOTO_BODY_LIMIT
+    } else {
+        BODY_LIMIT
+    };
+    let declared = req
+        .headers()
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok()?.parse::<u64>().ok());
+    if declared.is_some_and(|length| length > limit as u64) {
+        return Error(StatusCode::PAYLOAD_TOO_LARGE, "Request body is too large").into_response();
+    }
+    next.run(req).await
+}
+
 pub async fn device_source_guard(State(app): State<App>, req: Request, next: Next) -> Response {
     let Some(peer) = req
         .extensions()
