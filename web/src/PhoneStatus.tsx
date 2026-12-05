@@ -1,10 +1,13 @@
 import type { ReactNode } from "react";
+import type { CameraReport } from "./cameraProtection";
+import type { Reported } from "./connectionProfile";
 
 type ProfileManagement = {
   foreground_user?: boolean | null;
   recovery_consent?: boolean;
   app_version_code?: number | null;
-  camera?: null | { armed: boolean };
+  camera?: null | CameraReport;
+  connection_policy?: Reported | null;
 };
 
 export type ProfileAgent = {

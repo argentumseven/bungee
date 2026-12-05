@@ -85,6 +85,7 @@ pub struct Report {
     #[serde(skip_serializing)]
     pub system_dns: Option<serde::de::IgnoredAny>, // Discard reports from older phones.
     pub camera: Option<CameraReport>,
+    pub connection_policy: Option<crate::connection::Report>,
     pub connection_health: Option<ConnectionHealth>,
     pub owner: bool,
     pub consent: bool,
@@ -140,6 +141,9 @@ impl ConnectionHealth {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CameraReport {
+    /// The phone's local theft-photo opt-in. None: an app that predates this report.
+    pub enabled: Option<bool>,
+    /// The camera service is running and ready. Never true without the opt-in.
     pub armed: bool,
     pub pending: u32,
     pub dropped: u64,
@@ -371,6 +375,7 @@ pub async fn sync(
                 || c.status.len() > 240
                 || c.reported_at <= 0
                 || c.reported_at > now() + 120
+                || (c.armed && c.enabled == Some(false))
         })
         || r.delivery.as_ref().is_some_and(|d| !d.valid())
         || r.connection_health.as_ref().is_some_and(|c| !c.valid())
@@ -396,6 +401,17 @@ pub async fn sync(
     let (revision, policy) = read(&db, &id)?;
     if r.revision > revision {
         return Err(bad("Unknown policy revision"));
+    }
+    if r.connection_policy.as_ref().is_some_and(|c| !c.valid()) {
+        return Err(bad("Invalid connection profile report"));
+    }
+    // A revision this server never issued is not shown as applied; the reply carries the current one.
+    let (connection_revision, _) = crate::connection::read(&db, &id)?;
+    if r.connection_policy
+        .as_ref()
+        .is_some_and(|c| c.revision > connection_revision)
+    {
+        r.connection_policy = None;
     }
     let multi: bool = db.query_row(
         "SELECT profiles_enabled OR primary_device_id IS NOT NULL FROM devices WHERE id=?",
@@ -489,7 +505,7 @@ pub async fn sync(
     };
     let sharing_epoch = crate::sharing::epoch(&db, &id)?;
     Ok(Json(
-        json!({"server_version":crate::release::version(),"sharing_epoch":sharing_epoch,"accepted_sharing_events":accepted_sharing_events,"app_update_preparation":crate::app_updates::preparation(),"app_update":crate::app_updates::for_signer(r.app_signer_sha256.as_deref()),"revision":revision,"policy":if companion {Policy::default()} else {policy.reversible()},"profile_companion":companion,"profile":crate::profiles::metadata(&db,&id)?,"report_accepted":ordered,"gps_epoch":epoch,"photo_epoch":db.query_row("SELECT photo_epoch FROM devices WHERE id=?",[&id],|r|r.get::<_,String>(0))?,"server_time":now(),"persistent_controls_enabled":false}),
+        json!({"server_version":crate::release::version(),"sharing_epoch":sharing_epoch,"accepted_sharing_events":accepted_sharing_events,"app_update_preparation":crate::app_updates::preparation(),"app_update":crate::app_updates::for_signer(r.app_signer_sha256.as_deref()),"revision":revision,"policy":if companion {Policy::default()} else {policy.reversible()},"connection":crate::connection::payload(&db,&id)?,"profile_companion":companion,"profile":crate::profiles::metadata(&db,&id)?,"report_accepted":ordered,"gps_epoch":epoch,"photo_epoch":db.query_row("SELECT photo_epoch FROM devices WHERE id=?",[&id],|r|r.get::<_,String>(0))?,"server_time":now(),"persistent_controls_enabled":false}),
     ))
 }
 #[cfg(test)]

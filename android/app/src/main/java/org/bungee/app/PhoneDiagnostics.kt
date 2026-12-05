@@ -16,7 +16,7 @@ import org.json.JSONObject
 
 /** Read-only checks. This does not request a location fix or exercise recovery hardware. */
 object PhoneDiagnostics {
-    fun collect(context: Context, identity: Identity, locationForeground: Boolean): JSONArray {
+    fun collect(context: Context, identity: Identity, locationForeground: Boolean, connectionProfile: ResolvedConnection): JSONArray {
         val checks = JSONArray()
         fun add(label: String, detail: String, status: String = "info") {
             checks.put(JSONObject().put("label", label).put("status", status).put("detail", detail))
@@ -89,14 +89,16 @@ object PhoneDiagnostics {
         val admin = context.getSystemService(DevicePolicyManager::class.java).isAdminActive(ComponentName(context, BungeeAdminReceiver::class.java))
         add("Removable device administration", if (admin) "On. Android can accept screen-lock requests and report supported failed entries." else "Off. Screen locking and failed-entry detection are unavailable.")
         val camera = ArmedCameraService.status.value
-        val cameraEnabled = LocalSafety.isCameraEnabled(context)
+        // The same rule as the sync report: the saved opt-in decides, the camera service only confirms.
+        val cameraEnabled = CameraReportState.enabled(LocalSafety.isCameraEnabled(context), LocalSafety.isStopped(context))
+        val armed = CameraReportState.armed(camera.armed, cameraEnabled)
         val cameraPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         add("Theft-photo protection", when {
-            camera.armed -> "Armed in this profile."
-            !cameraPermission -> "Camera permission is off in this profile."
-            cameraEnabled -> "Approved but currently unarmed. Check the main profile on the phone."
-            else -> "Off in this profile."
-        }, if (cameraEnabled && !camera.armed) "attention" else "info")
+            armed -> "On and armed in this profile."
+            !cameraEnabled -> "Off in this profile. Enable theft photos in Bungee in this profile to arm the camera."
+            !cameraPermission -> "Enabled, but camera permission is off in this profile."
+            else -> "Enabled but not armed: ${camera.detail.take(150)}"
+        }, if (cameraEnabled && !armed) "attention" else if (armed) "ok" else "info")
         if (cameraEnabled) {
             val automaticBoot = LocalSafety.isCameraRestartAllowed(context)
             val startupAccess = CameraBootRecovery.hasStartupAccess(context)
@@ -106,6 +108,14 @@ object PhoneDiagnostics {
                 else -> "Approved. Grant Android startup access to restore theft-photo protection after first unlock."
             }, if (automaticBoot && !startupAccess) "attention" else "info")
         }
+        val deviceId = runCatching { JSONObject(identity.bundle!!).getString("device_id") }.getOrNull()
+        val local = ConnectionPreferences.local(context)
+        val profile = local?.profile ?: ConnectionPreferences.household(context, deviceId).settings.profile
+        val i = connectionProfile.intervals
+        val overridden = connectionProfile.sources.values.any { it == "lost_mode" || it == "haste" }
+        add("Connection profile", "${ConnectionProfiles.LABELS[profile] ?: profile}, ${if (local != null) "chosen on this phone" else "household setting"}. " +
+            "Commands every ${ConnectionProfiles.describe(i.commandCheckS)}, GPS every ${ConnectionProfiles.describe(i.gpsSampleS)}, status every ${ConnectionProfiles.describe(i.statusS)}." +
+            if (!overridden) "" else if (connectionProfile.haste) " Lost mode and haste shorten these now." else " Lost mode shortens these now.")
         add("App and Android", "Bungee ${BuildConfig.VERSION_NAME} · Android ${Build.VERSION.RELEASE} · security patch ${Build.VERSION.SECURITY_PATCH}.")
         return checks
     }

@@ -1899,6 +1899,36 @@ select:not(:disabled):hover { border-color: var(--accent-border); }
   padding: 24px;
   min-width: 0;
 }
+.care-column { display: grid; gap: 22px; min-width: 0; }
+.connection-presets { display: grid; gap: 6px; margin: 14px 0; padding: 0; border: 0; }
+.connection-presets legend { margin-bottom: 8px; font-size: 13px; font-weight: 600; }
+.connection-option { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
+.connection-option.selected { border-color: var(--primary); }
+.connection-option label { display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer; }
+.connection-option input { flex: none; width: 16px; height: 16px; margin: 0; padding: 0; accent-color: var(--accent); }
+.connection-option strong { font-size: 13px; }
+.connection-option small { padding-left: 23px; }
+.connection-presets small, .connection-custom small { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; line-height: 1.6; font-weight: 400; }
+.connection-custom { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; margin-bottom: 14px; }
+.connection-custom label { display: grid; gap: 6px; margin: 0; font-size: 12px; font-weight: 600; }
+.connection-table { display: grid; margin: 6px 0 10px; border-top: 1px solid var(--border); }
+.connection-row { display: grid; grid-template-columns: 1.4fr 1fr 1.2fr 1fr; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
+.connection-row.heading { color: var(--muted); font-size: 11px; font-weight: 600; }
+.connection-row [role="rowheader"] { font-weight: 600; }
+.connection-row small { display: block; color: var(--muted); font-size: 11px; }
+.connection-row .overridden { color: var(--warning); }
+.connection-row.fixed { color: var(--muted); }
+.connection-agreement, .camera-protection { display: grid; gap: 6px; list-style: none; margin: 10px 0; padding: 0; }
+.connection-agreement li, .camera-protection li { display: grid; gap: 3px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; font-size: 12px; line-height: 1.55; }
+.connection-agreement li.ok, .camera-protection li.ok { border-color: var(--success-soft); }
+.connection-agreement li.attention, .camera-protection li.attention { border-color: var(--warning-border); background: var(--warning-soft); }
+.connection-agreement span, .camera-protection small { color: var(--muted); }
+.camera-protection .camera-state { font-weight: 600; }
+@media (max-width: 600px) {
+  .connection-row { grid-template-columns: 1fr 1fr; }
+  .connection-row.heading { display: none; }
+  .connection-row [role="rowheader"] { grid-column: 1 / -1; }
+}
 .care-card .panel-heading {
   min-height: 0;
   padding: 0 0 14px;
@@ -2368,6 +2398,15 @@ select:not(:disabled):hover { border-color: var(--accent-border); }
 .diagnostics-checks li.attention > svg { color: var(--warning); }
 .diagnostics-checks strong { font-size: 13px; }
 .diagnostics-checks p { color: var(--muted); font-size: 12px; line-height: 1.55; margin-top: 4px; overflow-wrap: anywhere; }
+.diagnostics-checks .check-source { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; }
+.diagnostics-installations { display: grid; gap: 6px; list-style: none; padding: 0; margin: 0 0 10px; }
+.diagnostics-installations li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
+.diagnostics-installations li.selected { border-color: var(--primary); }
+.diagnostics-installations li > div:first-child { display: grid; gap: 3px; min-width: 0; flex: 1 1 240px; }
+.diagnostics-installations strong { font-size: 13px; }
+.diagnostics-installations small { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.diagnostics-installation-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.diagnostics-installations .profile-role, .camera-protection .profile-role { margin-left: 8px; font-size: 11px; }
 
 @media (max-width: 930px) {
   .sidebar { position: relative; width: 100%; height: auto; flex-direction: row; align-items: flex-start; gap: 7px; padding: 8px 12px; border: 0; border-bottom: 1px solid var(--border); }

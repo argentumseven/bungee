@@ -425,6 +425,13 @@ test("dashboard browser: sign in, enrollment, navigation, and mobile layout", as
       });
       assert.equal("managed_dns" in desired.policy, false);
       assert.deepEqual(desired.policy.blocked_apps, []);
+      // The connection profile sits beside lost mode. Lost mode shortens some intervals while active.
+      const connection = page.getByRole("region", { name: "Connection & battery" });
+      await connection.getByRole("radio", { name: "Battery saver", exact: true }).check();
+      await connection.getByRole("button", { name: "Save connection profile", exact: true }).click();
+      await connection.getByRole("status").filter({ hasText: "Saved. The phone applies it at its next command check" }).waitFor();
+      const connected = (await phoneRequest("/v1/sync", { report: { owner: false, consent: false, recovery_consent: true, revision: desired.revision } })).connection;
+      assert.deepEqual(connected, { revision: 1, profile: "battery_saver", intervals: { command_check_s: 60, gps_sample_s: 300, gps_upload_s: 300, status_s: 300 }, lost_mode: true, haste: false });
       await phoneRequest("/v1/sync", {
         report: {
           owner: false,
@@ -440,6 +447,11 @@ test("dashboard browser: sign in, enrollment, navigation, and mobile layout", as
           },
           revision: desired.revision,
           lost_mode_active: true,
+          connection_policy: {
+            revision: 1, source: "household", profile: "battery_saver", reported_at: Math.floor(Date.now() / 1000),
+            effective: { command_check_s: 15, gps_sample_s: 300, gps_upload_s: 15, status_s: 30 },
+            sources: { command_check_s: "lost_mode", gps_sample_s: "household", gps_upload_s: "lost_mode", status_s: "lost_mode" },
+          },
           android_version: "16",
           security_patch: "2026-10-05",
           secure_lock: true,
@@ -451,6 +463,7 @@ test("dashboard browser: sign in, enrollment, navigation, and mobile layout", as
       await page
         .getByText("Requested state reported", { exact: true })
         .waitFor();
+      await connection.getByText("Applied as shown.", { exact: true }).waitFor();
       await page.getByText("Paused · open Bungee to resume GPS", {exact:true}).waitFor();
       await page.evaluate(() => scrollTo(0, 0));
       await screenshot("device-care");
@@ -480,9 +493,15 @@ test("dashboard browser: sign in, enrollment, navigation, and mobile layout", as
       recovery_photo:{id:randomUUID(),captured_at:Math.floor(Date.now()/1000),failed_attempts:0,reason:"local_test",jpeg:fixtureImage.toString("base64")}});
     assert.ok(captured.accepted_photo);
     const saved = await page.evaluate(async id => (await fetch(`/api/devices/${id}/policy`)).json(), phone.bundle.device_id);
-    await phoneRequest("/v1/sync",{report:{revision:saved.revision,recovery_consent:true,lost_mode_active:true,camera:{armed:true,pending:0,dropped:0,status:"Armed · synthetic fixture report",reported_at:Math.floor(Date.now()/1000)}}});
+    // The phone's own opt-in decides what the dashboard shows: a camera disabled on the phone is never armed.
+    await phoneRequest("/v1/sync",{report:{revision:saved.revision,recovery_consent:true,lost_mode_active:true,camera:{enabled:false,armed:false,pending:0,dropped:0,status:"Off",reported_at:Math.floor(Date.now()/1000)}}});
     await page.getByRole("button",{name:"Device care",exact:true}).click();
-    await page.getByText(/Armed at last report/).waitFor();
+    const protection = page.getByRole("list",{name:"Theft-photo protection by Android profile"});
+    await protection.getByText("Off on the phone",{exact:true}).waitFor();
+    await phoneRequest("/v1/sync",{report:{revision:saved.revision,recovery_consent:true,lost_mode_active:true,camera:{enabled:true,armed:true,pending:0,dropped:0,status:"Armed · synthetic fixture report",reported_at:Math.floor(Date.now()/1000)}}});
+    await page.evaluate(() => window.dispatchEvent(new Event("bungee:refresh")));
+    await protection.getByText("Armed",{exact:true}).waitFor();
+    await protection.getByText("Armed · synthetic fixture report.",{exact:true}).waitFor();
     await page.getByRole("button", {name:"Recovery captures",exact:true}).click();
     const gallery = page.locator("section.recovery-photos");
     const image = gallery.getByRole("img",{name:"Labelled local camera test"});

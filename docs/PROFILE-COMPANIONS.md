@@ -86,6 +86,16 @@ Android delivers location only to the Android user in the foreground. While you 
 
 A profile whose Bungee app is not running cannot collect, and Android may stop background users entirely (GrapheneOS **End session**). Fixes are software reports, not hardware attestation.
 
+### Diagnostics, theft photos and connection profiles in each profile
+
+From **1.1.27** the phone page always shows **Phone diagnostics** with one row per installation. Each row says whether that installation can run diagnostics now, or why not (not connected, recovery commands not approved, out of date). **Run diagnostics** in a row runs the checks in that profile even while another profile is active; **Show report** switches between profiles' latest reports. The server's **App version** check is made for the profile whose report is shown.
+
+![Phone diagnostics on a phone with three profiles: each row shows readiness and runs that profile's checks, and the server flags Work's out-of-date app](screenshots/profile-workflow-diagnostics.png)
+
+**Device care → Theft-photo protection** lists every profile, because theft photos are enabled separately in each one.
+
+A linked profile has no connection profile of its own on the server: it follows the main installation's **Connection & battery** setting, unless a profile is chosen in Bungee inside that Android profile. It also applies the phone's lost mode and haste for its own GPS and check-ins when its recovery commands are approved. Before 1.1.27 a companion ignored them, so haste had no effect while a sandbox profile was active.
+
 ## Duplicate and restart safeguards
 
 Bungee checks both profile identity and runtime ownership:

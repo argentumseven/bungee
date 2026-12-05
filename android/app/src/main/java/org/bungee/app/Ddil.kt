@@ -12,20 +12,23 @@ class DdilRetry(private val random: () -> Double = { Random.nextDouble() }) {
     var batchSize = 25; private set
     private var authenticationNotBefore = 0L
     fun attempted(now: Long) { lastAttempt = now }
-    /** A failed connection or poll says nothing about how much data fits; only [uploadFailed] shrinks a batch. */
-    fun failed(now: Long, authentication: Boolean = false) {
+    /** A failed connection or poll says nothing about how much data fits; only [uploadFailed] shrinks a batch.
+     * [intervalMillis] is the connection profile's command check: a slower profile also retries more slowly,
+     * so a long outage does not cost more battery than the profile's normal connections. */
+    fun failed(now: Long, authentication: Boolean = false, intervalMillis: Long = 15_000L) {
         failures = (failures + 1).coerceAtMost(30)
-        val cap = if (authentication) 900_000L else min(300_000L, 15_000L * (1L shl min(failures - 1, 5)))
+        val base = maxOf(15_000L, intervalMillis / 4)
+        val cap = if (authentication) 900_000L else min(maxOf(300_000L, intervalMillis), base * (1L shl min(failures - 1, 10)))
         val delay = (cap * (0.8 + random().coerceIn(0.0, 1.0) * 0.2)).toLong()
         nextAttempt = now + delay
         if (authentication) authenticationNotBefore = nextAttempt
         nextAttempt = maxOf(nextAttempt, authenticationNotBefore)
     }
     /** [more] means saved GPS remains and the link carried the last batch quickly: come back soon instead of waiting a full cycle. */
-    fun succeeded(now: Long, more: Boolean = false) {
+    fun succeeded(now: Long, more: Boolean = false, intervalMillis: Long = 15_000L) {
         failures = 0
         authenticationNotBefore = 0
-        nextAttempt = now + if (more) 2_000 else 15_000
+        nextAttempt = now + if (more) 2_000 else intervalMillis
     }
     /** Sizes the next batch from the upload request itself, not from tunnel setup or polling. */
     fun uploaded(requestMillis: Long) {

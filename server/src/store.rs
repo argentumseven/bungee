@@ -40,7 +40,9 @@ fn initialize(db: &Connection) -> rusqlite::Result<()> {
         device_owner INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS state_history_device_time ON state_history(device_id,received_at,id);")?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS device_policies(
-        device_id TEXT PRIMARY KEY REFERENCES devices(id), revision INTEGER NOT NULL, policy TEXT NOT NULL);")?;
+        device_id TEXT PRIMARY KEY REFERENCES devices(id), revision INTEGER NOT NULL, policy TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS connection_profiles(
+        device_id TEXT PRIMARY KEY REFERENCES devices(id), revision INTEGER NOT NULL, settings TEXT NOT NULL);")?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS network_history(
         device_id TEXT NOT NULL REFERENCES devices(id), observed_at INTEGER NOT NULL,

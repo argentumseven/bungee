@@ -1,6 +1,7 @@
 mod activity;
 mod api;
 mod app_updates;
+mod connection;
 mod credentials;
 mod diagnostics;
 mod enrollment;
@@ -192,6 +193,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route("/api/devices/{id}/commands", post(api::command))
         .route("/api/devices/{id}/diagnostics", get(diagnostics::latest))
+        .route(
+            "/api/devices/{id}/connection",
+            get(connection::get).post(connection::save),
+        )
         .route("/api/devices/{id}/sharing-history", get(sharing::history))
         .route(
             "/api/devices/{id}/commands/{command}",

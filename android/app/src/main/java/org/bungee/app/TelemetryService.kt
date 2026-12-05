@@ -69,6 +69,9 @@ class TelemetryService : Service() {
     }
     private var locationForeground = false
     @Volatile private var diagnosticsSupported = false
+    /** The server accepts these 1.1.27 report fields. An older server rejects a report that has them. */
+    @Volatile private var connectionPolicySupported = false
+    @Volatile private var cameraOptInSupported = false
     @Volatile private var profileFocusSupported = false
     /** The server stores a linked profile's GPS in the phone's history (1.1.26+). Persisted so an offline start still collects. */
     @Volatile private var profileGpsSupported = false
@@ -89,6 +92,18 @@ class TelemetryService : Service() {
             sampleTick.trySend(Unit)
             connectionWakeup.trySend(Unit)
         }
+    }
+    private fun deviceId() = runCatching { JSONObject(identity.bundle!!).getString("device_id") }.getOrNull()
+    private fun overrides() = ConnectionPreferences.overrides(this, identity, deviceId())
+    /** One place decides every interval, so the household setting, a profile chosen on the phone,
+     * lost mode and haste cannot compete. A storage failure falls back to the standard profile. */
+    private fun connectionNow(): ResolvedConnection = runCatching {
+        val (lost, haste) = overrides()
+        ConnectionPreferences.resolve(this, deviceId(), lost, haste)
+    }.getOrElse { ConnectionProfiles.resolve(ConnectionProfiles.STANDARD, "household", lostMode = false, haste = false) }
+    private fun connectionReport(): JSONObject {
+        val (lost, haste) = runCatching { overrides() }.getOrDefault(false to false)
+        return ConnectionPreferences.report(this, deviceId(), lost, haste)
     }
     private fun canSample(command: Boolean = false) = TemporaryLocatePolicy.allowed(identity.allowLocate, command, identity.allowCommands, hasLocation(this), locationForeground) && !ManagementAgent.blocksPersonalOperation(this)
     private fun updateLocationStatus() {
@@ -251,9 +266,10 @@ class TelemetryService : Service() {
         // Sampling is independent: a long network timeout/backoff cannot suspend the GPS trail.
         sampler = scope.launch {
             while (isActive && !LocalSafety.isStopped(this@TelemetryService) && !ManagementAgent.blocksPersonalOperation(this@TelemetryService)) {
-                val haste = identity.allowCommands && identity.state("management").let { it.optBoolean("lost_mode_active") && it.optBoolean("haste") }
+                val connection = connectionNow()
+                val haste = connection.haste
                 val cycleStart = elapsed()
-                val spacing = if (haste) 10_000L else 60_000L
+                val spacing = connection.intervals.gpsSampleS * 1000L
                 // Android delivers GPS only to the foreground user. On a phone with sandbox profiles the active
                 // profile's installation collects the fixes; a background installation waits for its user to return
                 // instead of counting the silence as missed satellites.
@@ -285,6 +301,8 @@ class TelemetryService : Service() {
             val api = HomeApi(identity)
             val retry = DdilRetry()
             var nextTelemetry = 0L
+            var lastUpload = Long.MIN_VALUE / 2
+            var draining = false
             var nextPhotoAttempt = 0L
             var advertised: List<String>? = null
             suspend fun handleWakeup() {
@@ -332,6 +350,10 @@ class TelemetryService : Service() {
                         }
                     }
                     diagnosticsSupported = polled.optBoolean("diagnostics_supported") && (!identity.profileCompanion || profileFocusSupported)
+                    connectionPolicySupported = polled.optBoolean("connection_policy_supported")
+                    cameraOptInSupported = polled.optBoolean("camera_opt_in_supported")
+                    val connectionBefore = connectionNow()
+                    var connectionChanged = false
                     withContext(Dispatchers.IO) { identity.reconcileGpsEpoch(polled.getString("gps_epoch")) }
                     polled.optString("photo_epoch").takeIf { it.isNotEmpty() }?.let { epoch -> withContext(Dispatchers.IO) { identity.reconcilePhotoEpoch(epoch) } }
                     val batch = polled.getJSONArray("commands")
@@ -339,7 +361,8 @@ class TelemetryService : Service() {
                     val generation = synchronized(actionsLock) { actionGeneration }
                     if (elapsed() < deadline) { withContext(Dispatchers.IO) {
                         val (foreground, since) = foregroundReport()
-                        val report = ManagementAgent.report(this@TelemetryService, identity, foreground)
+                        val report = ManagementAgent.report(this@TelemetryService, identity, foreground, cameraOptInSupported)
+                        if (connectionPolicySupported) report.put("connection_policy", connectionReport())
                         if (profileFocusSupported) {
                             report.put("foreground_since_ms", since ?: JSONObject.NULL)
                                 .put("app_version_code", BuildConfig.VERSION_CODE)
@@ -349,9 +372,16 @@ class TelemetryService : Service() {
                         SharingHistory.accepted(this@TelemetryService, desired)
                         runCatching { AppUpdates.observe(this@TelemetryService,desired.optJSONObject("app_update"),desired.optString("server_version").takeIf { it.isNotBlank() },desired.optJSONObject("app_update_preparation")) }
                         identity.reconcileGpsEpoch(desired.getString("gps_epoch"))
+                        deviceId()?.let { id -> runCatching { ConnectionPreferences.saveHousehold(this@TelemetryService, id, desired.optJSONObject("connection")) } }
                         synchronized(actionsLock) { if (generation == actionGeneration)
                             ManagementAgent.apply(this@TelemetryService, identity, desired.getLong("revision"), desired.getJSONObject("policy")) }
                     } }
+                    // A new profile, lost mode or haste applies at once: wake the GPS pause and report the change soon.
+                    val connection = connectionNow()
+                    if (connection != connectionBefore) {
+                        connectionChanged = true
+                        resample.set(true); sampleTick.trySend(Unit)
+                    }
                     flushReceipts(api, deadline)
                     // Act on already offered short recovery commands before a larger photo upload.
                     for (n in 0 until batch.length()) {
@@ -379,22 +409,26 @@ class TelemetryService : Service() {
                     // (for example the camera becoming ready or this Android user going to the background)
                     // is sent now rather than at the next minute-long telemetry interval.
                     val capabilitiesNow = if (identity.profileCompanion) null else capabilities(this@TelemetryService, identity)
+                    // Saved fixes wait up to the profile's upload interval; a backlog still drains while the link is fast.
+                    val gpsUploadDue = draining || elapsed() - lastUpload >= connection.intervals.gpsUploadS * 1000L
                     var moreQueued = false
-                    if (!identity.profileCompanion && elapsed() < deadline && (capabilitiesNow != advertised || elapsed() >= nextTelemetry || status.value.queuedFixes > 0)) {
+                    if (!identity.profileCompanion && elapsed() < deadline && (capabilitiesNow != advertised || elapsed() >= nextTelemetry || (status.value.queuedFixes > 0 && gpsUploadDue))) {
                         moreQueued = drainBacklog(api, retry, deadline)
+                        lastUpload = elapsed()
                         advertised = capabilitiesNow
-                        nextTelemetry = elapsed() + if (identity.state("management").optBoolean("lost_mode_active")) 30_000 else 60_000
+                        nextTelemetry = elapsed() + connection.intervals.statusS * 1000L
                     } else if (identity.profileCompanion && profileGpsSupported && identity.allowLocate && elapsed() < deadline) {
                         // A linked profile sends only the fixes it collected while active; they join the phone's history.
                         updateQueueStatus()
-                        if (status.value.queuedFixes > 0) moreQueued = drainBacklog(api, retry, deadline)
+                        if (status.value.queuedFixes > 0 && gpsUploadDue) { moreQueued = drainBacklog(api, retry, deadline); lastUpload = elapsed() }
                     }
-                    retry.succeeded(elapsed(), moreQueued)
+                    draining = moreQueued
+                    retry.succeeded(elapsed(), moreQueued || connectionChanged, connection.intervals.commandCheckS * 1000L)
                     updateQueueStatus()
                     status.value = status.value.copy(running = true, connected = true, text = if (identity.profileCompanion) (if (status.value.queuedFixes > 0) "Profile connected · sending saved GPS" else if (profileGpsSupported && identity.allowLocate) "Profile connected · photos, messages and GPS while this profile is active" else "Profile connected · photos and messages") else if (status.value.queuedFixes > 0) "Connected · sending saved GPS in bounded batches" else "Connected to your household", nextRetryAt = null)
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) {
-                    retry.failed(elapsed(), e is HomeApiException && e.status == 401)
+                    retry.failed(elapsed(), e is HomeApiException && e.status == 401, connectionNow().intervals.commandCheckS * 1000L)
                     // Close keepalives during denial/backoff. This changes only Bungee's own socket.
                     withContext(Dispatchers.IO) { HomeTunnel.disconnectOwned(tunnelOwner) }
                     status.value = status.value.copy(running = true, connected = false,
@@ -603,7 +637,7 @@ class TelemetryService : Service() {
             } else {
                 val result = when (kind) {
                     "diagnostics" -> {
-                        val checks = withContext(Dispatchers.IO) { PhoneDiagnostics.collect(this@TelemetryService, identity, locationForeground) }
+                        val checks = withContext(Dispatchers.IO) { PhoneDiagnostics.collect(this@TelemetryService, identity, locationForeground, connectionNow()) }
                         identity.ifCommandsAllowed { LocalSafety.ifAllowed(this) {
                             check(!requireForeground || ArmedCameraService.isForegroundUser(this)) { "Android switched profiles before the checks finished. Check the active profile and retry." }
                             receipt.put("diagnostic_checks", checks)
@@ -743,6 +777,14 @@ class TelemetryService : Service() {
     companion object {
         @Volatile private var activeService: TelemetryService? = null
         fun requestPhotoUpload() { activeService?.connectionWakeup?.trySend(Unit) }
+        /** A connection profile was chosen on this phone: apply it now and report it at the next connection. */
+        fun connectionSettingsChanged() {
+            activeService?.let { service ->
+                service.resample.set(true)
+                service.sampleTick.trySend(Unit)
+                service.connectionWakeup.trySend(Unit)
+            }
+        }
         val status = MutableStateFlow(SharingStatus())
         const val ACTION_SAMPLE_TICK = "org.bungee.app.SAMPLE_TICK"
         /** Process-wide: the periodic delivery report reads it. It restarts with the process, never persists coordinates. */

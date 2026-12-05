@@ -39,7 +39,7 @@ The phone-level command names its locally approved camera profile.
 
 ### Device care
 
-Camera readiness, recovery settings and sharing state.
+Lost mode, the connection & battery profile with its effective intervals and what the phone reports it uses, theft-photo protection for each Android profile, and the phone's reported settings.
 
 ![Device care in the Bungee web manager](screenshots/device-care.png)
 
@@ -169,6 +169,12 @@ One physical phone with separately paired Android installations. **Active Androi
 
 ![Choosing a profile as the target for pictures, messages and diagnostics](screenshots/profile-workflow-sandbox-actions.png)
 
+### Diagnostics in each profile
+
+**Phone diagnostics** lists every installation with its readiness. Work, in the background, ran its checks on request; the server flags its app as out of date, and Sandbox cannot run diagnostics until it is updated.
+
+![Phone diagnostics for three Android profiles in the Bungee web manager](screenshots/profile-workflow-diagnostics.png)
+
 ### Profile connected
 
 A companion connection does not imply fresh main-device telemetry.
@@ -253,7 +259,7 @@ Device-state events, circumstances and filters in a 390-pixel viewport.
 
 ### Mobile phone diagnostics
 
-A diagnostics report from a phone with Android Location off: one check needing attention, three passing and one informational, with settings only and no position.
+A diagnostics report from a phone with Android Location off and an app one release behind the server: the server's app version check and one phone check need attention, three pass and one is informational. Settings only, no position.
 
 <img src="screenshots/mobile-phone-diagnostics.png" width="330" alt="Mobile phone diagnostics report in the Bungee web manager">
 

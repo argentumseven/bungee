@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { fixture } from "./support/server.mjs";
 import { phone } from "./support/phone.mjs";
 
@@ -66,6 +67,9 @@ test("diagnostics reports return to their own panel and activity filters use eve
   const f = await fixture(t), p = await phone(f, { name: "Avery’s Pixel", capabilities: ["diagnostics"] });
   const now = Math.floor(Date.now() / 1000);
   f.sql("INSERT INTO audit(at,action,device_id,detail) VALUES(?,?,?,?)", [now - 3600, "fixture.previous", p.id, "Earlier activity fixture"]);
+  // An app one release behind: the server flags it even though the phone's own checks cannot.
+  const release = JSON.parse(await readFile("release.json", "utf8"));
+  assert.equal((await p.request("/v1/sync", { report: { recovery_consent: true, app_version_code: release.android_version_code - 1 } })).status, 200);
   const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || "/usr/bin/chromium", headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
   t.after(() => browser.close());
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: "UTC", colorScheme: "dark" });
@@ -96,7 +100,9 @@ test("diagnostics reports return to their own panel and activity filters use eve
   const retry = await (await p.request("/v1/ack", receipt)).json();
   assert.equal(retry.receipt_status, "already_terminal");
   await report.getByText("Location is disabled in Android Settings.", { exact: true }).waitFor();
-  await report.getByText("1 check needs attention", { exact: true }).waitFor();
+  await report.getByText("2 checks need attention", { exact: true }).waitFor();
+  await report.getByText(/^Out of date\. The phone runs version code/).waitFor();
+  await report.getByText("Checked by the server now", { exact: true }).waitFor();
   await page.evaluate(() => document.fonts.ready);
   await report.screenshot({ path: "docs/screenshots/mobile-phone-diagnostics.png", animations: "disabled" });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);

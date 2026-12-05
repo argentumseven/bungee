@@ -796,7 +796,7 @@ pub async fn poll(
     db.execute("DELETE FROM commands WHERE created<?", [now() - 86400])?;
     let epoch = crate::profiles::gps_epoch(&db, &id)?;
     Ok(Json(
-        json!({"commands":list,"diagnostics_supported":true,"profile_focus_supported":true,"profile_gps_supported":true,"gps_epoch":epoch,"photo_epoch":db.query_row("SELECT photo_epoch FROM devices WHERE id=?",[&id],|r|r.get::<_,String>(0))?,"server_time":now()}),
+        json!({"commands":list,"diagnostics_supported":true,"profile_focus_supported":true,"profile_gps_supported":true,"camera_opt_in_supported":true,"connection_policy_supported":true,"gps_epoch":epoch,"photo_epoch":db.query_row("SELECT photo_epoch FROM devices WHERE id=?",[&id],|r|r.get::<_,String>(0))?,"server_time":now()}),
     ))
 }
 #[derive(Deserialize)]
@@ -940,6 +940,7 @@ pub async fn revoke(
             "recovery_photos",
             "erased_photos",
             "device_policies",
+            "connection_profiles",
         ] {
             tx.execute(&format!("DELETE FROM {table} WHERE device_id=?"), [&member])?;
         }

@@ -2,6 +2,16 @@
 
 Versions come from [`release.json`](release.json). Published APK assets include `build.json` with the exact source commit, version code, SHA-256 and signing certificate. Update the server before the matching phone app.
 
+## 1.1.27 — Android code 43
+
+**Update the server first, then the APK in every Android profile.** A 1.1.27 app sends its theft-photo setting and connection profile only when the server says it accepts them; with an older server it keeps its built-in intervals.
+
+- **Phone diagnostics on phones with Android profiles.** The **Phone diagnostics** panel was missing from phones with profiles until a request was sent, and a request could only go to the active profile. The panel is now always on the phone page. It lists every installation with its readiness, and **Run diagnostics** runs the checks in a chosen profile whether or not it is the active one. **Show report** switches between profiles' reports.
+- **Out-of-date apps are flagged.** Diagnostics said **No issues flagged** even when the phone ran an older app than the server. The server now adds its own **App version** check, marked **Checked by the server now**, comparing what the installation last reported with the server's release, and an **App signing** check when the installed app cannot be updated from the server. Each counts towards the attention total.
+- **Theft-photo state follows the phone's setting.** Device care could show a camera as armed after theft photos were turned off on the phone, because the phone reported the camera service's in-memory state. The phone now reports its saved theft-photo setting, and never reports a disabled camera as armed (the server rejects that combination). Device care lists **Theft-photo protection** for every Android profile: **Off on the phone**, **Armed**, **Enabled, not armed** or **Not reported**. A report older than three minutes says **at last report**, because the phone may have changed it since.
+- **Connection & battery profiles.** **Device care → Connection & battery** sets how often the phone checks for commands, samples GPS, sends new fixes and reports battery: **Responsive**, **Standard** (the previous behavior), **Battery saver**, **Low power** or **Custom**. A table shows the values used normally, while lost mode is on, and what each installation reports it uses. The phone app has the same choice under **Connection & battery**; a profile chosen on the phone replaces the household setting there, and the dashboard says so instead of showing the household setting as applied. Lost mode and haste only shorten intervals, and only while active; the two-second emergency stop check is not adjustable. Linked profiles follow the main installation's setting and now apply lost mode and haste with their own recovery consent. See [Connection & battery profiles](docs/MANAGEMENT.md#connection--battery-profiles).
+- **Slower retries with slower profiles.** After a failed connection, a phone with a longer command-check interval also waits longer before retrying (up to that interval). **Standard** keeps the previous 15 to 300 second steps.
+
 ## 1.1.26 — Android code 42
 
 **Update the server first, then the APK in every Android profile.** A 1.1.26 companion collects GPS only after the server says it accepts profile GPS; with an older server it behaves like 1.1.25.

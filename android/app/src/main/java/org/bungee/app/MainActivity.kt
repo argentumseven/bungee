@@ -432,6 +432,7 @@ class MainActivity : FragmentActivity() {
                         SettingRow("Removable device administration", "Optional screen locking and failed-unlock detection; Android confirms enabling it", deviceAdminEnabled, enabled = deviceAdminKnown && !deviceAdminChanging) { enabled -> changeDeviceAdmin(enabled) }
                     }
                 }
+                ConnectionCard()
                 legacyDnsError?.let { message -> Card(Modifier.fillMaxWidth().padding(top = 18.dp)) {
                     Column(Modifier.padding(18.dp)) {
                         Text(message, fontSize = 12.sp)
@@ -581,6 +582,77 @@ class MainActivity : FragmentActivity() {
             Column { Text(if (runCatching { ProfileCompanionPolicy.isCompanion(JSONObject(pairingText)) }.getOrDefault(false)) "This invitation links this Android profile to an existing phone. The main installation supplies phone status, battery and network history. Android gives GPS only to the active profile, so while this profile is in use it adds its GPS fixes to the phone’s one location history. This companion also receives profile recovery messages and can upload locally approved theft photos. Camera protection and messages need separate approval here, after this user’s first unlock." else "Pairing connects this phone to the selected server. When sharing is active, location and battery reports go to that server. GPS history stays there until erased or the device is revoked. Up to 10,080 unsent GPS fixes are encrypted on this phone. Recovery commands stay off until you approve them separately.", fontSize = 12.sp, lineHeight = 20.sp); OutlinedTextField(value = pairingText, onValueChange = { pairingText = it }, label = { Text("Enrollment invitation") }, modifier = Modifier.fillMaxWidth().padding(top = 16.dp), minLines = 4); error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 11.sp) } }
         }, confirmButton = { TextButton(onClick = { pair(pairingText) }, enabled = !busy) { Text("Agree & pair") } }, dismissButton = { TextButton(onClick = { showPairing = false }, enabled = !busy) { Text("Cancel") } })
 
+    }
+    /** One control for every interval. A profile chosen here replaces the household setting on this
+     * phone; lost mode and haste still shorten intervals while active. */
+    @Composable private fun ConnectionCard() {
+        var version by remember { mutableStateOf(0) }
+        DisposableEffect(Unit) {
+            val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> version++ }
+            ConnectionPreferences.listen(this@MainActivity, listener)
+            onDispose { ConnectionPreferences.unlisten(this@MainActivity, listener) }
+        }
+        val deviceId = remember(enrolled) { runCatching { JSONObject(identity.bundle!!).getString("device_id") }.getOrNull() }
+        val local = remember(version) { ConnectionPreferences.local(this@MainActivity) }
+        val household = remember(version) { ConnectionPreferences.household(this@MainActivity, deviceId) }
+        val (lost, haste) = remember(version) { runCatching { ConnectionPreferences.overrides(this@MainActivity, identity, deviceId) }.getOrDefault(false to false) }
+        val effective = ConnectionPreferences.resolve(this@MainActivity, deviceId, lost, haste)
+        fun choose(settings: ConnectionSettings?) {
+            runCatching { ConnectionPreferences.setLocal(this@MainActivity, settings) }
+                .onSuccess { version++; TelemetryService.connectionSettingsChanged() }
+                .onFailure { error = "Connection profile could not be saved. Your previous choice is still in use." }
+        }
+        fun summary(intervals: ConnectionIntervals) = "Commands every ${ConnectionProfiles.describe(intervals.commandCheckS)} · GPS every ${ConnectionProfiles.describe(intervals.gpsSampleS)}"
+        val householdName = (ConnectionProfiles.LABELS[household.settings.profile] ?: household.settings.profile) + if (household.revision == 0L) " (default)" else ""
+        Card(Modifier.fillMaxWidth().padding(top = 18.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(17.dp)) {
+            Column(Modifier.padding(18.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Outlined.Tune, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary); Text("  Connection & battery", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+                Text(if (local == null) "Following the household setting from your server: $householdName." else "This phone uses its own profile. The household setting ($householdName) is not used here; your server sees this choice.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 8.dp, bottom = 6.dp))
+                val options = listOf<Pair<String?, String>>(null to "Follow household setting") + ConnectionProfiles.PRESETS.keys.map { it to ConnectionProfiles.LABELS.getValue(it) } + ("custom" to "Custom")
+                options.forEach { (option, label) ->
+                    val selected = local?.profile == option
+                    Row(Modifier.fillMaxWidth().clickable {
+                        choose(when (val profile = option) { null -> null; "custom" -> ConnectionSettings("custom", (local ?: household.settings).intervals); else -> ConnectionProfiles.normalized(profile, null) })
+                    }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = selected, onClick = null)
+                        Column(Modifier.padding(start = 8.dp)) {
+                            Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Text(when (val profile = option) { null -> summary(household.settings.intervals); "custom" -> "Choose each interval"; else -> summary(ConnectionProfiles.PRESETS.getValue(profile)) },
+                                fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                val custom = local?.takeIf { it.profile == "custom" }
+                if (custom != null) {
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                    ConnectionProfiles.KEYS.forEach { key ->
+                        val steps = ConnectionProfiles.STEPS.getValue(key)
+                        val value = custom.intervals[key]
+                        fun step(direction: Int) {
+                            val next = if (direction > 0) steps.firstOrNull { it > value } else steps.lastOrNull { it < value }
+                            next?.let { ConnectionProfiles.normalized("custom", custom.intervals.with(key, it)) }?.let { choose(it) }
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(ConnectionProfiles.SETTING_LABELS.getValue(key), fontSize = 11.sp, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { step(-1) }, enabled = steps.any { it < value }) { Text("−") }
+                            Text(ConnectionProfiles.describe(value), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                            TextButton(onClick = { step(1) }, enabled = steps.any { it > value }) { Text("+") }
+                        }
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                Text("In use now", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                ConnectionProfiles.KEYS.forEach { key ->
+                    val source = effective.sources.getValue(key)
+                    Text("${ConnectionProfiles.SETTING_LABELS.getValue(key)}: ${ConnectionProfiles.describe(effective.intervals[key])}" +
+                        if (source == "lost_mode" || source == "haste" || source == "limit") " · ${ConnectionProfiles.SOURCE_LABELS.getValue(source)}" else "",
+                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+                }
+                Text("Longer intervals save battery. Household commands, lost mode and new settings wait for the next command check. While lost mode is active, Bungee checks for commands every 15 seconds and haste samples GPS every 10 seconds.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 10.dp))
+            }
+        }
     }
     @Composable private fun SettingRow(title: String, subtitle: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
         Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {

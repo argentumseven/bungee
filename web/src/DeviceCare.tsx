@@ -6,7 +6,9 @@ import {
 import { api } from "./api";
 import { RecoveryMessagePreview } from "./RecoveryMessagePreview";
 import { LOCATION_REQUEST_MESSAGE } from "./activityText";
-import type { PhoneProfiles } from "./PhoneStatus";
+import { profileName, type PhoneProfiles } from "./PhoneStatus";
+import { cameraProtection } from "./cameraProtection";
+import { ConnectionProfileCard } from "./ConnectionProfile";
 
 type Policy = {
   auto_resume: boolean;
@@ -38,7 +40,7 @@ type Report = {
   unlock_monitoring: boolean;
   failed_unlocks: number;
   last_failed_at: number | null;
-  camera?: { armed: boolean; pending: number; dropped: number; status: string; reported_at: number; failed_in_row?: number; queued?:{id:string;captured_at:number;reason:string}[] } | null;
+  camera?: { enabled?: boolean | null; armed: boolean; pending: number; dropped: number; status: string; reported_at: number; failed_in_row?: number; queued?:{id:string;captured_at:number;reason:string}[] } | null;
   delivery?: null | {
     reported_at: number;
     queued_fixes: number;
@@ -65,10 +67,13 @@ const time = (n: number) => new Date(n * 1000).toLocaleString();
 export function DeviceCare({
   device,
   capabilities,
+  now,
   onViewSharing,
 }: {
   device: PhoneProfiles;
   capabilities?: string[];
+  /** The server's clock, for report ages. */
+  now: number;
   onViewSharing: () => void;
 }) {
   const [saved, setSaved] = useState<Saved | null>(null),
@@ -99,6 +104,7 @@ export function DeviceCare({
     };
   }, [device.id]);
   const report = saved?.report;
+  const installations = [device, ...(device.profiles ?? [])].map(p => ({ ...p, name: profileName(device, p.id) ?? p.name }));
   const focus = device.focus;
   const focusCapabilities = focus?.state === "active" && focus.since_ms != null
     ? focus.id === device.id ? capabilities : device.profiles?.find(p => p.id === focus.id)?.capabilities
@@ -172,6 +178,7 @@ export function DeviceCare({
       ) : (
         <>
           <div className="care-grid">
+            <div className="care-column">
             <form className="panel care-card" onSubmit={save}>
               <div className="panel-heading">
                 <h2>
@@ -237,6 +244,9 @@ export function DeviceCare({
                 </p>
               )}
             </form>
+            <ConnectionProfileCard phoneId={device.id} installations={installations}
+              lostMode={saved.policy.lost_mode} haste={!!saved.policy.lost_mode && !!saved.policy.haste} />
+            </div>
             <section className="panel care-card">
               <div className="panel-heading">
                 <h2>
@@ -264,8 +274,19 @@ export function DeviceCare({
                           : "Requested state reported"}
                     </strong>
                   </div>
-                  <h3 className="delivery-heading">Main profile camera protection</h3>
-                  <p className="fine">{report.camera ? `${report.camera.armed ? "Armed at last report" : "Not ready at last report"} · ${time(report.camera.reported_at)}. ${report.camera.status}. Pending ${report.camera.pending}/8; discarded at capacity ${report.camera.dropped}.` : "Not reported. Check the app version and theft-photo settings on the phone."} Enable protection on the phone before it is lost. This server cannot enable it remotely.</p>
+                  <h3 className="delivery-heading">Theft-photo protection</h3>
+                  <ul className="camera-protection" aria-label="Theft-photo protection by Android profile">
+                    {installations.filter(p => p.enrolled !== false && !p.revoked).map(p => {
+                      const state = cameraProtection(p.management?.camera, p.management_report_at, now);
+                      return <li key={p.id} className={state.tone}>
+                        <strong>{p.name}{installations.length > 1 && p.id === device.id && <small className="profile-role">Main</small>}</strong>
+                        <span className="camera-state">{state.label}</span>
+                        {state.detail && <small>{state.detail}</small>}
+                      </li>;
+                    })}
+                  </ul>
+                  {report.camera && <p className="fine">{installations.length > 1 ? "Main installation queue: " : "Queue: "}pending {report.camera.pending}/8; discarded at capacity {report.camera.dropped}. Last camera report {time(report.camera.reported_at)}.</p>}
+                  <p className="fine">Enable protection on the phone, in each Android profile, before it is lost. This server cannot enable it remotely.</p>
                   {!!report.camera?.queued?.length && <ul className="fine">{report.camera.queued.map(photo=><li key={photo.id}>{photo.reason==="remote_manual"?"Manually requested picture":photo.reason==="local_test"?"Labelled camera test":"Failed-entry capture"} · {time(photo.captured_at)} · awaiting upload at last report</li>)}</ul>}
                   <h3 className="delivery-heading">Delivery &amp; offline queue</h3>
                   {locationOff && (

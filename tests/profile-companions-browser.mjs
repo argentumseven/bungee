@@ -112,6 +112,20 @@ test('one phone view supports profile pairing, verified focus, diagnostics, manu
  await overview.locator("dd").filter({hasText:/^Focus unconfirmed$/}).waitFor();
  await diagnostics.getByText(/No active profile reported/).waitFor();
  assert.equal(await diagnostics.isDisabled(),true);
+ // The diagnostics panel stays on a multi-profile phone, and a chosen profile runs its checks without focus.
+ const perProfile=report.getByRole('list',{name:'Diagnostics by Android profile'});
+ assert.equal(await perProfile.getByRole('listitem').count(),3);
+ await perProfile.getByRole('listitem').filter({hasText:'Sandbox'}).getByText(/^Out of date\. Install Bungee/).waitFor();
+ assert.equal(await perProfile.getByRole('button',{name:'Run diagnostics in Sandbox'}).isDisabled(),true);
+ await perProfile.getByRole('button',{name:'Run diagnostics in Work'}).click();
+ await report.getByText(/Waiting for Work/).waitFor();
+ const background=(await (await work.request('/v1/commands',{})).json()).commands;
+ assert.deepEqual(background.map(c=>[c.kind,c.payload.require_foreground===true]),[['diagnostics',false]]);
+ assert.equal((await work.request('/v1/ack',{id:background[0].id,status:'executed',result:'Diagnostics complete',attempted_at:Math.floor(Date.now()/1000),
+   diagnostic_checks:[{label:'Theft photos',status:'info',detail:'Off in this profile. Enable theft photos in Bungee in this profile to arm the camera.'}]})).status,200);
+ await report.getByText(/^Off in this profile\./).waitFor();
+ await report.getByText('Checked by the server now for Work',{exact:true}).waitFor();
+ await shot('diagnostics',report);
 
  // Manual targeting stays on the phone page and does not depend on foreground.
  await page.getByLabel('Target for profile commands').selectOption(sandbox.id);

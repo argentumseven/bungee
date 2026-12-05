@@ -161,6 +161,7 @@ fn retire_one_binding(db: &rusqlite::Connection, id: &str) -> ApiResult<()> {
         "nonces",
         "commands",
         "device_policies",
+        "connection_profiles",
         "device_runtimes",
     ] {
         db.execute(&format!("DELETE FROM {table} WHERE device_id=?"), [id])?;
@@ -263,6 +264,7 @@ pub async fn delete_archive(
             "recovery_photos",
             "erased_photos",
             "device_policies",
+            "connection_profiles",
         ] {
             tx.execute(&format!("DELETE FROM {table} WHERE device_id=?"), [&member])?;
         }

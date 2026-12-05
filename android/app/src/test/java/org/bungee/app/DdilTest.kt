@@ -19,6 +19,21 @@ class DdilTest {
         retry.succeeded(now,more=true)
         assertEquals("saved GPS remains and the link is healthy: come back soon",2_000L,retry.nextAttempt-now)
     }
+    @Test fun slowerConnectionProfilesCheckAndRetryLessOften() {
+        val retry = DdilRetry { 1.0 }
+        retry.succeeded(0, intervalMillis = 300_000)
+        assertEquals(300_000L, retry.nextAttempt)
+        retry.succeeded(0, more = true, intervalMillis = 300_000)
+        assertEquals("a fast backlog drain is not slowed by the profile", 2_000L, retry.nextAttempt)
+        var now = 0L
+        for (delay in listOf(75_000L, 150_000L, 300_000L, 300_000L)) {
+            retry.attempted(now); retry.failed(now, intervalMillis = 300_000)
+            assertEquals(delay, retry.nextAttempt - now); now = retry.nextAttempt
+        }
+        val slowest = DdilRetry { 1.0 }
+        repeat(10) { slowest.failed(0, intervalMillis = 1_800_000) }
+        assertEquals("an outage never retries less often than the profile checks", 1_800_000L, slowest.nextAttempt)
+    }
     @Test fun authenticationFailureHasLongCooldownAndNetworkFlappingCannotCauseAnImmediateLoop() {
         val retry=DdilRetry { 0.0 }
         retry.attempted(1000); retry.failed(1000,true)

@@ -45,13 +45,14 @@ import {
 } from "./PrivateMap";
 import { DeviceRecords } from "./DeviceRecords";
 import { DeviceCare } from "./DeviceCare";
-import { PhoneHeader, ProfileDot, ConnectionBadge, focusLabel, profileName, recentContact, type PhoneProfiles } from "./PhoneStatus";
+import { PhoneHeader, ProfileDot, ConnectionBadge, focusLabel, profileName, type PhoneProfiles } from "./PhoneStatus";
 import { MainProfileChoice, ProfileSetup } from "./ProfileSetup";
 import { AppearanceControl, useAppearance } from "./Appearance";
 import { RecoveryMessagePreview } from "./RecoveryMessagePreview";
 import { PasswordSettings } from "./PasswordSettings";
 import { RecoveryCaptures } from "./RecoveryPhotos";
 import { PhoneDiagnostics, type DiagnosticRequest } from "./PhoneDiagnostics";
+import { diagnosticsReadiness } from "./diagnosticsReadiness";
 import { installationCamera, recoveryCamera, reportedBackground } from "./recoveryCamera";
 import { SharingHistory } from "./SharingHistory";
 import { ActivityLog } from "./ActivityLog";
@@ -201,21 +202,18 @@ function App() {
   const picture = !device?.profiles_enabled ? recoveryCamera(device, serverNow())
     : camera?.ready && target ? { target: { ...target, name: targetName ?? target.name }, detail: `Front camera in ${targetName} · locally approved` }
     : { target: undefined, detail: camera?.detail ?? focusHelp };
-  const diagnosticsHelp = !target ? focusHelp
+  const release = { version: releaseVersion, code: releaseCode };
+  const diagnosticsHelp = !target ? `${focusHelp} Phone diagnostics below can run in any profile.`
     : automaticLegacy ? "Choose this profile manually until it reports foreground support."
-    : target.capabilities.includes("diagnostics") ? "Location settings, connection, power and recovery readiness"
-    : !recentContact(target, serverNow()) ? "Waiting for this profile to connect and report readiness."
-    : target.management?.recovery_consent === false ? "Approve recovery commands in Bungee in this Android profile."
-    : target.management?.app_version_code != null && target.management.app_version_code < releaseCode
-      ? `Install Bungee ${releaseVersion} in this Android profile to use diagnostics.`
-      : "Diagnostics readiness has not been reported. Open Bungee in this profile and let it connect.";
+    : diagnosticsReadiness(target, serverNow(), release).detail;
   // Android gives GPS only to the foreground user: while a linked profile that collects GPS is active, the server
   // sends phone-level location requests there instead of to the backgrounded main installation.
   const locationProfile = mainInBackground && activeProfile && activeProfile.id !== device?.id ? activeProfile : undefined;
   const locationReady = (kind: string) => !!device?.enrolled && (locationProfile?.capabilities.includes(kind) || device.capabilities.includes(kind));
   const profileCommandReady = (kind: string) => kind === "take_picture" ? !!picture.target
     : !!target?.enrolled && !automaticLegacy && target.capabilities.includes(kind);
-  const pendingDiagnostics = !!target && commands.some(c => c.device_id === target.id && c.kind === "diagnostics" && ["pending", "delivered"].includes(c.status));
+  const diagnosticsPending = commands.filter(c => c.kind === "diagnostics" && ["pending", "delivered"].includes(c.status)).map(c => c.device_id);
+  const pendingDiagnostics = !!target && diagnosticsPending.includes(target.id);
 
   const openPhone = (id: string) => {
     setSelected(id);
@@ -334,10 +332,16 @@ function App() {
       setBusy(false);
     }
   }
-  async function send(kind: string, text?: string) {
+  /** [installation] names one installation of the phone explicitly, independent of the profile target. */
+  async function send(kind: string, text?: string, installation?: string) {
     if (!device) return;
     const scoped = PROFILE_COMMANDS.includes(kind);
-    if (scoped && !profileCommandReady(kind)) {
+    const chosen = installation ? profiles.find(p => p.id === installation) : undefined;
+    if (installation && (!chosen || !diagnosticsReadiness(chosen, serverNow(), release).ready)) {
+      setError(chosen ? diagnosticsReadiness(chosen, serverNow(), release).detail : "This profile is no longer paired.");
+      return;
+    }
+    if (!installation && scoped && !profileCommandReady(kind)) {
       setError(kind === "diagnostics" ? diagnosticsHelp : kind === "take_picture" ? picture.detail : "Choose a profile that has approved recovery messages.");
       return;
     }
@@ -348,7 +352,7 @@ function App() {
         body: JSON.stringify({
           kind,
           message: text,
-          profile: scoped && device.profiles_enabled ? manualProfile?.id ?? "active" : undefined,
+          profile: installation ?? (scoped && device.profiles_enabled ? manualProfile?.id ?? "active" : undefined),
         }),
       });
       const destination = profileName(device, queued.device_id) ?? device.name;
@@ -877,7 +881,9 @@ function App() {
                   )}
                 </section>
               </div>
-              <PhoneDiagnostics key={device.id} deviceId={device.id} request={diagnosticsRequest?.phoneId === device.id ? diagnosticsRequest : undefined} />
+              <PhoneDiagnostics key={device.id} phone={device} installations={profiles.filter(p => p.enrolled).map(p => ({ ...p, name: profileName(device, p.id) ?? p.name }))}
+                request={diagnosticsRequest?.phoneId === device.id ? diagnosticsRequest : undefined} pending={diagnosticsPending}
+                now={serverNow()} busy={busy} release={release} onRun={id => void send("diagnostics", undefined, id)} />
               </> : <section className="panel care-card"><h2>No paired phones</h2><p>Add a phone to use recovery controls.</p></section>}
             </>
           )}
@@ -930,7 +936,7 @@ function App() {
                 ))}
               </select></label>
               {device ? (
-                <DeviceCare key={device.id} device={device} capabilities={device.capabilities} onViewSharing={() => { setTrackingTab("Sharing history"); setPage("Tracking"); }} />
+                <DeviceCare key={device.id} device={device} capabilities={device.capabilities} now={serverNow()} onViewSharing={() => { setTrackingTab("Sharing history"); setPage("Tracking"); }} />
               ) : (
                 <section className="panel history-panel">
                   Pair a phone to configure recovery and review its reported

@@ -43,7 +43,8 @@ object ManagementAgent {
             }
         }
     )
-    @Synchronized fun report(context: Context, identity: Identity, foreground: Boolean): JSONObject {
+    /** [cameraOptIn]: the server accepts the camera's "enabled" field (1.1.27+); older servers reject it. */
+    @Synchronized fun report(context: Context, identity: Identity, foreground: Boolean, cameraOptIn: Boolean = false): JSONObject {
         val dpm = context.getSystemService(DevicePolicyManager::class.java)
         val role = role(context)
         val state = identity.state("management")
@@ -53,8 +54,12 @@ object ManagementAgent {
         // Do not turn its fresh process-local counters into a false empty-queue report.
         val cameraReport = runCatching {
             val camera = ArmedCameraService.status.value
-            val queue = if (LocalSafety.isCameraEnabled(context)) identity.photoQueueReport() else 0 to 0L
-            JSONObject().put("armed", camera.armed).put("pending", queue.first).put("dropped", queue.second)
+            // The saved local opt-in is authoritative. The in-memory camera status can lag a disarm
+            // by up to a second, and must never make the server show a disabled camera as armed.
+            val enabled = CameraReportState.enabled(LocalSafety.isCameraEnabled(context), LocalSafety.isStopped(context))
+            val queue = if (enabled) identity.photoQueueReport() else 0 to 0L
+            JSONObject().put("armed", CameraReportState.armed(camera.armed, enabled)).put("pending", queue.first).put("dropped", queue.second)
+                .apply { if (cameraOptIn) put("enabled", enabled) }
                 .put("failed_in_row", camera.failedInRow).put("queued", PendingPhotos.metadata())
                 .put("status", camera.detail.take(80)).put("reported_at", System.currentTimeMillis()/1000)
         }.getOrDefault(JSONObject.NULL) // A broken photo queue must not block ordinary reporting.

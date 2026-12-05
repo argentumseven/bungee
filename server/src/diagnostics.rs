@@ -1,7 +1,7 @@
 use crate::{App, security::*};
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
 };
 use rusqlite::{OptionalExtension, params};
@@ -19,7 +19,8 @@ pub struct Check {
 pub fn validate(kind: &str, status: &str, checks: Option<&[Check]>) -> ApiResult<Option<String>> {
     match (kind, status, checks) {
         ("diagnostics", "executed", Some(checks))
-            if (1..=16).contains(&checks.len())
+            // Phones send at most 16 so that 1.1.26 servers accept them; leave room for later checks.
+            if (1..=24).contains(&checks.len())
                 && checks.iter().all(|check| {
                     (1..=48).contains(&check.label.len())
                         && (1..=240).contains(&check.detail.len())
@@ -37,10 +38,42 @@ pub fn validate(kind: &str, status: &str, checks: Option<&[Check]>) -> ApiResult
     }
 }
 
+/// Checks the server makes itself, from what the installation last reported. They cover facts an
+/// older app cannot check, such as whether that app is behind the server's own release.
+pub fn server_checks(app_version_code: Option<i64>, app_signer: Option<&str>) -> Vec<Value> {
+    let version = crate::release::version();
+    let code = crate::release::android_code() as i64;
+    let mut checks = vec![match app_version_code {
+        None => json!({"label":"App version","status":"attention",
+            "detail":format!("This installation has not reported its app version, so it predates the version check. Install Bungee {version} from App updates in Bungee on the phone.")}),
+        Some(installed) if installed < code => json!({"label":"App version","status":"attention",
+            "detail":format!("Out of date. The phone runs version code {installed}; this server offers Bungee {version} (version code {code}). Open App updates in Bungee on the phone to install it.")}),
+        Some(installed) if installed > code => json!({"label":"App version","status":"attention",
+            "detail":format!("The phone app (version code {installed}) is newer than this server's Bungee {version} (version code {code}). Update the server.")}),
+        Some(_) => json!({"label":"App version","status":"ok",
+            "detail":format!("Bungee {version} matches this server's release.")}),
+    }];
+    if let (Some(signer), Some(release)) = (app_signer, crate::app_updates::for_signer(app_signer))
+        && release["signer_sha256"].as_str() != Some(signer)
+    {
+        checks.push(json!({"label":"App signing","status":"attention",
+            "detail":"The installed app's signing certificate differs from the server's APK, so Android cannot install server updates over it. See Update recovery under App updates in Bungee on the phone."}));
+    }
+    checks
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scope {
+    /// One installation of the phone: its main installation or a linked profile.
+    device: Option<String>,
+}
+
 pub async fn latest(
     State(app): State<App>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    Query(scope): Query<Scope>,
 ) -> ApiResult<Json<Value>> {
     require_admin(&app, &headers)?;
     let db = app.db.lock().unwrap();
@@ -52,14 +85,28 @@ pub async fn latest(
     if !exists {
         return Err(Error(StatusCode::NOT_FOUND, "Phone not found"));
     }
+    if let Some(member) = scope.device.as_deref() {
+        let paired: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND (id=?2 OR primary_device_id=?2) AND revoked=0)",
+            params![member, id],
+            |row| row.get(0),
+        )?;
+        if !paired {
+            return Err(Error(
+                StatusCode::NOT_FOUND,
+                "Profile is not paired to this phone",
+            ));
+        }
+    }
     let time = now();
     let report = db.query_row(
         "SELECT c.id,c.created,c.expires,c.status,c.result,c.receipt_received_at,c.diagnostic_checks,c.device_id,
                 CASE WHEN d.primary_device_id IS NULL THEN COALESCE(d.main_profile_name,d.name) ELSE d.name END
          FROM commands c JOIN devices d ON d.id=c.device_id
          WHERE (d.id=?1 OR d.primary_device_id=?1) AND d.revoked=0 AND c.kind='diagnostics' AND c.created>=?2
+           AND (?3 IS NULL OR d.id=?3)
          ORDER BY c.created DESC,c.rowid DESC LIMIT 1",
-        params![id, time - 86400],
+        params![id, time - 86400, scope.device],
         |row| {
             let expires: i64 = row.get(2)?;
             let status: String = row.get(3)?;
@@ -79,5 +126,39 @@ pub async fn latest(
             }))
         },
     ).optional()?;
-    Ok(Json(json!({"report": report})))
+    // Server checks describe the installation as it is now, not when the report was made.
+    let installation = scope
+        .device
+        .clone()
+        .or_else(|| {
+            report
+                .as_ref()
+                .and_then(|r| r["device_id"].as_str().map(str::to_owned))
+        })
+        .unwrap_or(id);
+    let (code, signer): (Option<i64>, Option<String>) = db.query_row(
+        "SELECT json_extract(management_report,'$.app_version_code'),json_extract(management_report,'$.app_signer_sha256') FROM devices WHERE id=?",
+        [&installation],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    Ok(Json(json!({
+        "report": report,
+        "device_id": installation,
+        "server_checks": server_checks(code, signer.as_deref()),
+    })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn out_of_date_and_unreported_apps_need_attention() {
+        let code = crate::release::android_code() as i64;
+        for installed in [None, Some(code - 1), Some(code + 1)] {
+            assert_eq!(server_checks(installed, None)[0]["status"], "attention");
+        }
+        let current = server_checks(Some(code), None);
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0]["status"], "ok");
+    }
 }

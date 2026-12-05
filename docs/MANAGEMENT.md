@@ -76,9 +76,43 @@ The historical helper name `build-owner-apk.sh` refers to an operator-owned sign
 
 **Devices → Recovery commands → Check phone diagnostics** asks the targeted profile (see [Target for profile commands](PROFILE-COMPANIONS.md#active-profile-and-targeted-actions)) to run local checks and return up to 16 labelled results, each **ok**, **attention** or **info**, with a short detail. They appear in **Phone diagnostics** on the phone page, naming the profile that reported and when. The panel shows the newest request from the last 24 hours.
 
+From 1.1.27 the panel is always on the phone page, including on phones with Android profiles. It lists each installation with its readiness: ready, waiting for it to connect, recovery commands not approved, or **Out of date** when its app is older than the server's release. **Run diagnostics** in a row asks that installation directly, whether or not its profile is active; **Show report** shows that installation's latest report.
+
+The server adds its own checks above the phone's, marked **Checked by the server now**: **App version** compares the version code the installation last reported with the server's release, and **App signing** appears when the installed app's signing certificate differs from the server's APK, so the server cannot update it. An installation that has not reported a version is treated as out of date. These checks count towards the attention total, so a phone running an old app no longer shows **No issues flagged**.
+
 The checks cover Android location services, Bungee's precise and background location access, automatic GPS sharing and the saved-GPS queue, the signed server connection (transport, round trip and signal strength when Android provides them), battery and power, battery-optimization exemption, free storage, recovery notifications, removable device administration, theft-photo protection (and, when that is enabled, automatic recovery after reboot), and the Bungee and Android versions. On a phone with Android profiles each installation also reports whether its profile is in the foreground and therefore the one collecting GPS.
 
 Diagnostics report settings. The app composes them from fixed checks and they carry no position, photo or network name. The command needs the profile's local approval of recovery commands, expires after five minutes like other commands, and shows a waiting state for a phone that is not connected. An identical outstanding request is reused instead of duplicated. Results are phone-reported and not hardware-attested; an app older than 1.1.24 leaves the button disabled.
+
+## Connection & battery profiles
+
+**Device care → Connection & battery** sets, for each phone, how often Bungee:
+
+| Setting | What it controls |
+| --- | --- |
+| **Command check & status sync** | How often the phone connects to collect commands, lost mode and settings. Commands wait for the next check. |
+| **GPS sampling** | How often the phone listens for a GPS fix. Each attempt keeps the receiver on for up to 25 seconds, or a minute after a missed fix; after five misses in a row it waits at least three minutes between attempts, except with haste. |
+| **Send new GPS fixes** | The longest wait before newly saved fixes are sent. A backlog after an outage still goes in back-to-back batches. |
+| **Battery & status report** | Battery level and readiness when nothing else is being sent. |
+
+| Profile | Command check | GPS sampling | Send new fixes | Status report |
+| --- | --- | --- | --- | --- |
+| **Responsive** | 15 s | 30 s | 15 s | 30 s |
+| **Standard** (default; the behavior before 1.1.27) | 15 s | 1 min | 15 s | 1 min |
+| **Battery saver** | 1 min | 5 min | 5 min | 5 min |
+| **Low power** | 5 min | 15 min | 15 min | 15 min |
+| **Custom** | 15 s to 30 min | 30 s to 1 h | 15 s to 1 h | 30 s to 1 h |
+
+One set of rules decides every interval, on the phone and in the dashboard's preview, so no hidden setting competes with it:
+
+- **Lost mode** and **haste** only shorten intervals, and only while active: lost mode caps the command check and new-fix upload at 15 seconds and the status report at 30 seconds; haste also samples GPS every 10 seconds. A faster profile is never slowed down.
+- Nothing is sent more often than the phone connects, so a new-fix or status interval shorter than the command check is raised to it (**limited by command check**).
+- The two-second emergency stop check, used while an alarm, message, lost mode or remote action is active, is not adjustable.
+- A profile chosen in Bungee on the phone (**Connection & battery**, with **Follow household setting** to undo it) replaces the household setting on that phone. Lost mode and haste still apply.
+
+Each installation reports the profile it uses and the effective values. The table's last column shows the main installation's report, and the list below it shows every installation: **Applied as shown**, **Waiting for the phone to apply revision N**, **chosen on the phone** (the household setting is not in use there) or a difference that no rule explains, which points to an out-of-date app. A phone collects a new setting at its next command check, so with **Low power** a change, a command or lost mode can take up to five minutes to arrive. After a failed connection, the retry wait also grows to the command-check interval (see [DDIL](DDIL.md)). Linked Android profiles follow the main installation's setting.
+
+An app older than 1.1.27 keeps its built-in **Standard** intervals and shows **Not reported**.
 
 ## Primary sources
 
