@@ -131,7 +131,9 @@ test('one phone view supports profile pairing, verified focus, diagnostics, manu
  assert.equal((await work.request('/v1/ack',{id:background[0].id,status:'executed',result:'Diagnostics complete',attempted_at:Math.floor(Date.now()/1000),
    diagnostic_checks:[{label:'Theft photos',status:'info',detail:'Off in this profile. Enable theft photos in Bungee in this profile to arm the camera.'}]})).status,200);
  await report.getByText(/^Off in this profile\./).waitFor();
- await report.getByText('Checked by the server now for Work',{exact:true}).waitFor();
+ // Both server checks name Work: its app version, and that it is the profile in front now.
+ assert.equal(await report.getByText('Checked by the server now for Work',{exact:true}).count(),2);
+ await report.getByText(/^Work is the active profile\./).waitFor();
  await shot('diagnostics',report);
 
  // Manual targeting stays on the phone page. A background profile gets its message once it is in front.

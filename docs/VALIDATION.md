@@ -12,7 +12,7 @@ The maintainer reports successful real-device operation. This record primarily c
 | --- | --- |
 | Rust | `cargo fmt --check`, all-target clippy with warnings denied, locked build and 26 unit tests pass |
 | API (`npm test`) | 36 TypeScript-helper tests pass; 152 of 153 API tests pass. New: a released request its profile never collected waits again (and is not returned once offered), `commands_waiting` after a release, an interrupted diagnostics run waits again, and **Active profile now** while a profile is in front and while none is. The one failure is the existing root-only "unreadable regional metadata" case |
-| Browser | Pending: recorded in a follow-up commit once the run finishes |
+| Browser | 44 of 47 Chromium checks pass, 2 Firefox checks skipped (not installed); the failure is the root-only map-metadata case. New: a waiting diagnostics row shows its state and **Cancel request**, and diagnostics show **Active profile now** |
 | Android | The two app changes (a flag from the sync response and the check-in timestamp) are built and unit-tested by CI; they were not compiled here |
 | Documentation | 143 Python tests and the image check pass |
 | Not run | Firefox; physical-device behavior, in particular the immediate recheck after a profile switch on GrapheneOS |
