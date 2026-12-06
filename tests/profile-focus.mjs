@@ -193,3 +193,46 @@ test("a refused report is kept with its reason until a report is accepted", asyn
   await sync(sandbox, { foreground_user: true, foreground_since_ms: T, app_version_code: 40 });
   assert.equal((await refused()).report_error, null);
 });
+
+test("a released request the profile never collected waits again, and the profile is told to collect at once", async t => {
+  const { f, main, sandbox, sync } = await household(t);
+  await sync(sandbox, { foreground_user: false, foreground_since_ms: T, app_version_code: 40 });
+  const sent = await (await f.admin(`/api/devices/${main.id}/commands`, "POST", { kind: "message", message: "Please call.", profile: sandbox.id })).json();
+  assert.equal(sent.status, "held");
+  // The report that puts Sandbox in front releases the request and says so, so the phone polls again now.
+  const released = await (await sync(sandbox, { foreground_user: true, foreground_since_ms: T + 1000, app_version_code: 40 })).json();
+  assert.equal(released.commands_waiting, true);
+  assert.deepEqual(f.sql("SELECT device_id,status FROM commands WHERE id=?", [sent.id]), [[sandbox.id, "pending"]]);
+  // Sandbox went quiet before collecting it: the request returns to waiting within its day.
+  f.sql("UPDATE commands SET expires=? WHERE id=?", [Math.floor(Date.now() / 1000) - 1, sent.id]);
+  const listed = (await (await f.admin("/api/devices")).json()).commands.find(c => c.id === sent.id);
+  assert.equal(listed.status, "held");
+  assert.equal(listed.hold_for, sandbox.id);
+  assert.equal(listed.device_id, main.id);
+  assert.equal(JSON.parse(f.sql("SELECT payload FROM commands WHERE id=?", [sent.id])[0][0]).require_foreground, undefined);
+  // Once offered, a request is never returned: it may already have run.
+  const quiet = await (await sync(sandbox, { foreground_user: true, foreground_since_ms: T + 1000, app_version_code: 40 })).json();
+  assert.equal(quiet.commands_waiting, true);
+  assert.deepEqual((await (await sandbox.request("/v1/commands", {})).json()).commands.map(c => c.id), [sent.id]);
+  assert.equal((await (await sync(sandbox, { foreground_user: true, foreground_since_ms: T + 1000, app_version_code: 40 })).json()).commands_waiting, false);
+  f.sql("UPDATE commands SET expires=? WHERE id=?", [Math.floor(Date.now() / 1000) - 1, sent.id]);
+  assert.equal((await (await f.admin("/api/devices")).json()).commands.find(c => c.id === sent.id).status, "expired");
+});
+
+test("diagnostics that fail because Android switched mid-run wait again, and the report says which profile is in front now", async t => {
+  const { f, main, sandbox, sync } = await household(t);
+  f.sql("UPDATE devices SET capabilities=? WHERE id=?", [JSON.stringify(["message", "clear_message", "stop_all", "diagnostics"]), sandbox.id]);
+  await sync(sandbox, { foreground_user: true, foreground_since_ms: T, app_version_code: 40, profile_capabilities: ["message", "clear_message", "stop_all", "diagnostics"] });
+  const sent = await (await f.admin(`/api/devices/${main.id}/commands`, "POST", { kind: "diagnostics", profile: sandbox.id })).json();
+  assert.equal(sent.status, "pending");
+  const [command] = (await (await sandbox.request("/v1/commands", {})).json()).commands;
+  await sandbox.request("/v1/ack", { id: command.id, status: "failed", result: "Android switched profiles before the checks finished. Check the active profile and retry." });
+  const held = (await (await f.admin("/api/devices")).json()).commands.filter(c => c.kind === "diagnostics" && c.status === "held");
+  assert.deepEqual(held.map(c => c.hold_for), [sandbox.id]);
+  const now = async () => (await (await f.admin(`/api/devices/${main.id}/diagnostics?device=${sandbox.id}`)).json()).server_checks.find(c => c.label === "Active profile now");
+  assert.match((await now()).detail, /^Sandbox is the active profile\./);
+  await sync(sandbox, { foreground_user: false, app_version_code: 40, profile_capabilities: ["message", "clear_message", "stop_all", "diagnostics"] });
+  const quiet = await now();
+  assert.equal(quiet.status, "info");
+  assert.match(quiet.detail, /^No profile is confirmed in front\. Sandbox was last active less than a minute ago\./);
+});

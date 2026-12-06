@@ -359,6 +359,8 @@ class TelemetryService : Service() {
                     val batch = polled.getJSONArray("commands")
                     val deadline = elapsed() + 90_000
                     val generation = synchronized(actionsLock) { actionGeneration }
+                    // Set when this report released a request for this profile: collect it now, not one interval later.
+                    var commandsWaiting = false
                     if (elapsed() < deadline) { withContext(Dispatchers.IO) {
                         val (foreground, since) = foregroundReport()
                         val report = ManagementAgent.report(this@TelemetryService, identity, foreground, cameraOptInSupported)
@@ -369,6 +371,7 @@ class TelemetryService : Service() {
                                 .put("diagnostics_ready", diagnosticsSupported && identity.allowCommands && !LocalSafety.isStopped(this@TelemetryService))
                         }
                         val desired = api.request("/v1/sync", JSONObject().put("report", report))
+                        commandsWaiting = desired.optBoolean("commands_waiting")
                         SharingHistory.accepted(this@TelemetryService, desired)
                         runCatching { AppUpdates.observe(this@TelemetryService,desired.optJSONObject("app_update"),desired.optString("server_version").takeIf { it.isNotBlank() },desired.optJSONObject("app_update_preparation")) }
                         identity.reconcileGpsEpoch(desired.getString("gps_epoch"))
@@ -423,9 +426,9 @@ class TelemetryService : Service() {
                         if (status.value.queuedFixes > 0 && gpsUploadDue) { moreQueued = drainBacklog(api, retry, deadline); lastUpload = elapsed() }
                     }
                     draining = moreQueued
-                    retry.succeeded(elapsed(), moreQueued || connectionChanged, connection.intervals.commandCheckS * 1000L)
+                    retry.succeeded(elapsed(), moreQueued || connectionChanged || commandsWaiting, connection.intervals.commandCheckS * 1000L)
                     updateQueueStatus()
-                    status.value = status.value.copy(running = true, connected = true, text = if (identity.profileCompanion) (if (status.value.queuedFixes > 0) "Profile connected · sending saved GPS" else if (profileGpsSupported && identity.allowLocate) "Profile connected · photos, messages and GPS while this profile is active" else "Profile connected · photos and messages") else if (status.value.queuedFixes > 0) "Connected · sending saved GPS in bounded batches" else "Connected to your household", nextRetryAt = null)
+                    status.value = status.value.copy(running = true, connected = true, text = if (identity.profileCompanion) (if (status.value.queuedFixes > 0) "Profile connected · sending saved GPS" else if (profileGpsSupported && identity.allowLocate) "Profile connected · photos, messages and GPS while this profile is active" else "Profile connected · photos and messages") else if (status.value.queuedFixes > 0) "Connected · sending saved GPS in bounded batches" else "Connected to your household", nextRetryAt = null, lastSent = System.currentTimeMillis())
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) {
                     retry.failed(elapsed(), e is HomeApiException && e.status == 401, connectionNow().intervals.commandCheckS * 1000L)

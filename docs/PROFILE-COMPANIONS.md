@@ -35,7 +35,7 @@ Each phone supports **eight enabled companions plus its main installation**. Pen
 
 ## Read the phone at a glance
 
-After pairing, **Devices → phone name** shows one phone overview. Its **Android profiles** list names the main profile and each paired companion with a connection badge and, on a multi-profile phone, whether that profile is **Active** or in the **Background**. **Active Android profile** names the profile the server currently judges to be in the foreground, or says **Switching profiles**. While no profile is confirmed in front, for example while the phone is out of contact, it names the profile that was **last active** and how long ago (from 1.1.28; earlier versions said **Focus unconfirmed**). **Check-ins** shows how often the phone checks in and when it last did. The phone count remains one.
+After pairing, **Devices → phone name** shows one phone overview. Its **Android profiles** list names the main profile and each paired companion with a connection badge and, on a multi-profile phone, whether that profile is **Active** or in the **Background**. **Active Android profile** names the profile the server currently judges to be in the foreground, or says **Switching profiles**. While no profile is confirmed in front, for example while the phone is out of contact, it names the profile that was **last active** and how long ago (from 1.1.28; earlier versions said **Focus unconfirmed**). **Check-ins** shows how often the phone checks in and when it last did, and each profile in the list shows its own last check-in. The phone count remains one.
 
 ![One phone with Owner as Main and paired Sandbox and Work subprofiles](screenshots/profile-workflow-phone-overview.png)
 
@@ -76,9 +76,10 @@ From **1.1.28** a picture, recovery message, diagnostics or location request is 
 - **Automatic · active profile** while no profile is confirmed in front: the request runs in whichever profile the phone next reports in front. The page names the last active profile as the likely one. A lost phone that reconnects runs it in the profile that is on screen then.
 - **A chosen profile that is in the background**: the request waits until that profile is active. Buttons say **Run when Sandbox is active** (diagnostics rows say **Run when active**) instead of running at once.
 - A waiting request shows as **queued** in **Recent commands**, with what it waits for and when it expires, and has **Cancel**. It expires after 24 hours. **Stop all Bungee actions** cancels it too. At most ten requests can wait per phone, and one diagnostics request per choice.
-- When the profile it waits for is reported in front, the request goes to that installation with a foreground requirement, and runs at its next check-in. A profile that cannot run it (for example, theft photos are off there) leaves it waiting for another profile.
+- When the profile it waits for is reported in front, the request goes to that installation with a foreground requirement. From 1.1.29 the server tells that installation in the same exchange, and the app checks again at once instead of at its next check-in. A profile that cannot run it (for example, theft photos are off there) leaves it waiting for another profile.
+- If that profile goes quiet before collecting the request, the request returns to waiting within its 24 hours (from 1.1.29). A request the phone has collected is never returned, because it may already have run.
 
-The phone's reply then appears in **Recent commands** as usual. A request that reaches the phone after Android has switched again is queued once more rather than run in the wrong profile.
+The phone's reply then appears in **Recent commands** as usual. A request that reaches the phone after Android has switched again, or whose diagnostics Android interrupts with a switch, is queued once more rather than run in the wrong profile. In **Phone diagnostics** a waiting request's row says what it waits for and has **Cancel request** (or **Stop retries** once the phone has it).
 
 Shared sound, flash and lock requests stay on **Phone overview**, addressed to the main installation. Companions cannot claim those capabilities, upload battery or check-in telemetry, or create a separate GPS/battery/network history. The phone's combined photo album labels each image's source profile; a companion view shows only that profile's images.
 

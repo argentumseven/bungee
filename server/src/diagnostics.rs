@@ -138,17 +138,78 @@ pub async fn latest(
                 .as_ref()
                 .and_then(|r| r["device_id"].as_str().map(str::to_owned))
         })
-        .unwrap_or(id);
+        .unwrap_or_else(|| id.clone());
     let (code, signer): (Option<i64>, Option<String>) = db.query_row(
         "SELECT json_extract(management_report,'$.app_version_code'),json_extract(management_report,'$.app_signer_sha256') FROM devices WHERE id=?",
         [&installation],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
+    let mut checks = server_checks(code, signer.as_deref());
+    if let Some(check) = focus_check(&db, &id, &installation)? {
+        checks.push(check);
+    }
     Ok(Json(json!({
         "report": report,
         "device_id": installation,
-        "server_checks": server_checks(code, signer.as_deref()),
+        "server_checks": checks,
     })))
+}
+
+/// Which profile is in front now. A report's own "Android profile" line describes the moment it
+/// ran, so on a phone with profiles the server says what is true now beside it.
+fn focus_check(
+    db: &rusqlite::Connection,
+    phone: &str,
+    installation: &str,
+) -> ApiResult<Option<Value>> {
+    let multi: bool = db.query_row(
+        "SELECT profiles_enabled FROM devices WHERE id=?",
+        [phone],
+        |row| row.get(0),
+    )?;
+    if !multi {
+        return Ok(None);
+    }
+    let name = |id: &str| -> rusqlite::Result<String> {
+        db.query_row(
+            "SELECT CASE WHEN primary_device_id IS NULL THEN COALESCE(main_profile_name,name) ELSE name END FROM devices WHERE id=?",
+            [id],
+            |row| row.get(0),
+        )
+    };
+    let this = name(installation)?;
+    let detail = match crate::profiles::focus(db, phone, now())? {
+        crate::profiles::Focus::Active { id, .. } if id == installation => {
+            format!("{this} is the active profile.")
+        }
+        crate::profiles::Focus::Active { id, .. } => format!(
+            "{} is the active profile; {this} is in the background. The phone's checks describe {this} when they ran.",
+            name(&id)?
+        ),
+        crate::profiles::Focus::Switching => {
+            "Android is switching profiles; no profile is confirmed in front yet.".to_owned()
+        }
+        crate::profiles::Focus::Unknown => match crate::profiles::last_active(db, phone)? {
+            Some((id, at)) => format!(
+                "No profile is confirmed in front. {} was last active {} ago. The phone's checks describe {this} when they ran.",
+                name(&id)?,
+                ago(now() - at)
+            ),
+            None => "No profile is confirmed in front.".to_owned(),
+        },
+    };
+    Ok(Some(
+        json!({"label":"Active profile now","status":"info","detail":detail}),
+    ))
+}
+
+fn ago(seconds: i64) -> String {
+    match seconds.max(0) {
+        s if s < 90 => "less than a minute".to_owned(),
+        s if s < 5400 => format!("{} min", s / 60),
+        s if s < 172_800 => format!("{} h", s / 3600),
+        s => format!("{} days", s / 86400),
+    }
 }
 
 #[cfg(test)]

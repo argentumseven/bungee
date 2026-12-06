@@ -2,6 +2,17 @@
 
 Versions come from [`release.json`](release.json). Published APK assets include `build.json` with the exact source commit, version code, SHA-256 and signing certificate. Update the server before the matching phone app.
 
+## 1.1.29 — Android code 45
+
+**Update the server, then the APK in every Android profile.** A 1.1.28 phone works with this server; it collects a released request one check-in later and its secondary profiles show no **Last check-in**.
+
+- **Waiting diagnostics could not be withdrawn.** While a diagnostics request was outstanding, its row in **Phone diagnostics** showed only a disabled button ("Request waiting for this installation") until the request expired. The row now says what the request is waiting for (queued until the profile is in front, sent, or received and waiting for the report) and offers **Cancel request** or **Stop retries**.
+- **A released request ran one check-in late.** After you switched to a profile, the phone checked for commands before reporting that the profile was in front, so a waiting request was collected only at the following check-in. The server now tells the phone when a request is ready for it, and the 1.1.29 app checks again at once.
+- **A released request could expire unseen.** A request handed to a profile that went quiet before collecting it expired after a few minutes. It now returns to waiting within its 24 hours. A request the phone has already collected is never returned, because it may have run.
+- **Diagnostics that Android interrupted wait again.** If Android switched profiles while the checks were running, the request failed with "Android switched profiles before the checks finished". It now waits for its profile again, like a request rejected before it started.
+- **Which profile is in front now.** A profile's diagnostics report says whether that profile was in the foreground when the checks ran, which can read as current long afterwards. On a phone with profiles the server adds **Active profile now**: the profile in front, or the last active one while none is confirmed.
+- **Last check-in for every profile.** The phone overview lists each profile's last check-in. In the phone app, **Last check-in** now updates at every check-in, including in secondary profiles, where it was previously never shown because they do not send GPS.
+
 ## 1.1.28 — Android code 44
 
 **Update the server.** The phone app is unchanged apart from its version, so a 1.1.27 phone works with a 1.1.28 server; the server's **App version** check asks for 1.1.28 until it is installed in each profile.

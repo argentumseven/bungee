@@ -30,6 +30,7 @@ pub const HOLD_S: i64 = 86400;
 /// Results the phone sends when Android switched profiles before a command ran.
 pub const PROFILE_SWITCHED: &[&str] = &[
     "Android switched profiles before this command ran. Check the active profile and retry.",
+    "Android switched profiles before the checks finished. Check the active profile and retry.",
     "This Android profile is inactive. Request a picture in the active profile after enabling theft photos there.",
 ];
 
@@ -316,7 +317,32 @@ fn location_route(db: &Connection, phone: &str, active: &str, kind: &str) -> Api
 
 /// Hands held requests to the installation now in front. Called whenever an installation of the
 /// phone connects or reports, so a request runs at the first chance after the phone comes back.
+/// A profile request sent to a profile that went quiet before collecting it waits again, within
+/// its 24 hours, instead of expiring. Only requests never offered to the phone return: one that
+/// was offered may already have run.
+pub fn rehold_uncollected(db: &Connection) -> ApiResult<()> {
+    let time = now();
+    db.execute(
+        "UPDATE commands SET status='held',
+                device_id=COALESCE((SELECT primary_device_id FROM devices WHERE id=commands.device_id),device_id),
+                expires=created+?2,payload=json_remove(payload,'$.require_foreground')
+         WHERE status='pending' AND hold_for IS NOT NULL AND expires<=?1 AND created+?2>?1",
+        params![time, HOLD_S],
+    )?;
+    Ok(())
+}
+
+/// Whether this installation has requests it has not collected yet, so it can check again at once.
+pub fn commands_waiting(db: &Connection, id: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM commands WHERE device_id=? AND status='pending' AND expires>?)",
+        params![id, now()],
+        |r| r.get(0),
+    )
+}
+
 pub fn release_held(db: &Connection, member: &str) -> ApiResult<()> {
+    rehold_uncollected(db)?;
     let Some(phone) = gps_owner(db, member)? else {
         return Ok(());
     };

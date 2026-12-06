@@ -528,8 +528,10 @@ fn sync_report(app: &App, headers: &HeaderMap, body: &Bytes, id: &str) -> ApiRes
     // A held request can run as soon as this report confirms its profile in front.
     crate::profiles::observe_focus(&db, &id)?;
     crate::profiles::release_held(&db, &id)?;
+    // A request released by this report is collected at once rather than one interval later.
+    let commands_waiting = crate::profiles::commands_waiting(&db, &id)?;
     Ok(Json(
-        json!({"server_version":crate::release::version(),"sharing_epoch":sharing_epoch,"accepted_sharing_events":accepted_sharing_events,"app_update_preparation":crate::app_updates::preparation(),"app_update":crate::app_updates::for_signer(r.app_signer_sha256.as_deref()),"revision":revision,"policy":if companion {Policy::default()} else {policy.reversible()},"connection":crate::connection::payload(&db,&id)?,"profile_companion":companion,"profile":crate::profiles::metadata(&db,&id)?,"report_accepted":ordered,"gps_epoch":epoch,"photo_epoch":db.query_row("SELECT photo_epoch FROM devices WHERE id=?",[&id],|r|r.get::<_,String>(0))?,"server_time":now(),"persistent_controls_enabled":false}),
+        json!({"server_version":crate::release::version(),"commands_waiting":commands_waiting,"sharing_epoch":sharing_epoch,"accepted_sharing_events":accepted_sharing_events,"app_update_preparation":crate::app_updates::preparation(),"app_update":crate::app_updates::for_signer(r.app_signer_sha256.as_deref()),"revision":revision,"policy":if companion {Policy::default()} else {policy.reversible()},"connection":crate::connection::payload(&db,&id)?,"profile_companion":companion,"profile":crate::profiles::metadata(&db,&id)?,"report_accepted":ordered,"gps_epoch":epoch,"photo_epoch":db.query_row("SELECT photo_epoch FROM devices WHERE id=?",[&id],|r|r.get::<_,String>(0))?,"server_time":now(),"persistent_controls_enabled":false}),
     ))
 }
 #[cfg(test)]

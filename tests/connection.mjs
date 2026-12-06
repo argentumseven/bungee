@@ -94,7 +94,8 @@ test("diagnostics include the server's app version check for the chosen installa
   const own = await latest("");
   assert.equal(own.report, null);
   assert.equal(own.device_id, main.id);
-  assert.deepEqual(own.server_checks.map(c => [c.label, c.status]), [["App version", "ok"]]);
+  // A phone with profiles also gets the server's view of which profile is in front now.
+  assert.deepEqual(own.server_checks.map(c => [c.label, c.status]), [["App version", "ok"], ["Active profile now", "info"]]);
   const behind = await latest(`?device=${sandbox.id}`);
   assert.equal(behind.device_id, sandbox.id);
   assert.equal(behind.server_checks[0].status, "attention");

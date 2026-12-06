@@ -91,6 +91,11 @@ export function checkIns(phone: PhoneProfiles, now: number) {
   return every ? `${every} · last ${last}` : `Last ${last}`;
 }
 
+const lastCheckIn = (p: ProfileAgent | PhoneProfiles, now: number) => {
+  const at = p.last_contact ?? p.last_seen;
+  return at == null ? "No check-in yet" : `Last check-in ${elapsed(Math.max(0, now - at))}`;
+};
+
 function DuplicateNotice({ agents, now }: { agents: PhoneProfiles[]; now: number }) {
   const blocked = agents.filter(a => a.duplicate_blocked_at && now - a.duplicate_blocked_at < 86400);
   if (!blocked.length) return null;
@@ -128,7 +133,8 @@ export function PhoneHeader({ phone, children, networkLabel, now }: {
           : activeId || (profile.management?.foreground_user === false && current(profile, now, profile.management_report_at))
           ? "Background" : "Not active";
         return <li key={profile.id}>
-          <strong>{profileName(phone, profile.id)}{profile.id === phone.id && <small className="profile-role">Main</small>}</strong>
+          <strong>{profileName(phone, profile.id)}{profile.id === phone.id && <small className="profile-role">Main</small>}
+            <small className="profile-checkin">{lastCheckIn(profile, now)}</small></strong>
           <span className={state === "Active" ? "profile-active" : "profile-focus-state"}>{state}</span>
           <ConnectionBadge phone={{ ...profile, profiles: undefined }} now={now} />
         </li>;

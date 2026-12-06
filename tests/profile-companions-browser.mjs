@@ -120,6 +120,9 @@ test('one phone view supports profile pairing, verified focus, diagnostics, manu
  assert.equal(await perProfile.getByRole('button',{name:/in Sandbox$/}).isDisabled(),true);
  await perProfile.getByRole('button',{name:'Run when active in Work'}).click();
  await report.getByText(/Queued\. Waiting for Work to be active/).waitFor();
+ // A waiting request can be withdrawn from its row, so the row is never stuck.
+ await perProfile.getByRole('listitem').filter({hasText:'Work'}).getByText(/^Queued\. Runs when Work is in front\./).waitFor();
+ await perProfile.getByRole('button',{name:'Cancel request for Work'}).waitFor();
  assert.deepEqual((await (await work.request('/v1/commands',{})).json()).commands,[]);
  await page.locator('.command-row').filter({hasText:'Work · diagnostics'}).getByText('queued',{exact:true}).waitFor();
  await syncProfile(work,{foreground_user:true,foreground_since_ms:workStart+60000,app_version_code:40,recovery_consent:true,diagnostics_ready:true,profile_capabilities:['diagnostics','message','clear_message','stop_all']});

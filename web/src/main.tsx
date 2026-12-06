@@ -53,7 +53,7 @@ import { AppearanceControl, useAppearance } from "./Appearance";
 import { RecoveryMessagePreview } from "./RecoveryMessagePreview";
 import { PasswordSettings } from "./PasswordSettings";
 import { RecoveryCaptures } from "./RecoveryPhotos";
-import { PhoneDiagnostics, type DiagnosticRequest } from "./PhoneDiagnostics";
+import { PhoneDiagnostics, type DiagnosticRequest, type WaitingRequest } from "./PhoneDiagnostics";
 import { diagnosticsReadiness } from "./diagnosticsReadiness";
 import { installationCamera, recoveryCamera, reportedBackground } from "./recoveryCamera";
 import { SharingHistory } from "./SharingHistory";
@@ -228,8 +228,9 @@ function App() {
     : kind === "take_picture" ? `Enable theft photos and approve recovery commands in ${manualProfile ? nameOf(manualProfile.id) : "a profile"} on the phone.`
     : `Approve recovery commands in ${manualProfile ? nameOf(manualProfile.id) : "a profile"} on the phone.`;
   // Waiting diagnostics count against the profile they wait for, or "active" while no profile is in front.
-  const diagnosticsPending = commands.filter(c => c.kind === "diagnostics" && ["pending", "delivered", "held"].includes(c.status))
-    .map(c => c.status === "held" ? c.hold_for ?? "active" : c.device_id);
+  const diagnosticsWaiting: WaitingRequest[] = commands.filter(c => c.kind === "diagnostics" && ["pending", "delivered", "held"].includes(c.status))
+    .map(c => ({ id: c.id, device_id: c.device_id, status: c.status, expires: c.expires, installation: c.status === "held" ? c.hold_for ?? "active" : c.device_id }));
+  const diagnosticsPending = diagnosticsWaiting.map(w => w.installation);
   const pendingDiagnostics = diagnosticsPending.includes(selectedProfileId ?? activeId ?? (device?.profiles_enabled ? "active" : device?.id ?? ""));
 
   const openPhone = (id: string) => {
@@ -389,6 +390,14 @@ function App() {
     } finally {
       setBusy(false);
     }
+  }
+  async function cancelCommand(c: { id: string; device_id: string; status: string }) {
+    setBusy(true);
+    try {
+      await api(`/devices/${c.device_id}/commands/${c.id}`, { method: "DELETE" });
+      setToast(c.status === "delivered" ? "Retries stopped. A command already offered may still complete." : c.status === "held" ? "Request canceled. It had not reached the phone." : "Command canceled before delivery.");
+      await load();
+    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
   async function enroll(e: React.FormEvent) {
     e.preventDefault();
@@ -887,9 +896,7 @@ function App() {
                               " · Confirmed after reconnect"}
                           </small>
                         </div>
-                        {["pending","delivered","held"].includes(c.status) && <button className="secondary" disabled={busy} onClick={async()=>{
-                          setBusy(true); try {await api(`/devices/${c.device_id}/commands/${c.id}`,{method:"DELETE"});setToast(c.status==="delivered"?"Retries stopped. A command already offered may still complete.":c.status==="held"?"Request canceled. It had not reached the phone.":"Command canceled before delivery.");await load();}catch(e){setError((e as Error).message);}finally{setBusy(false);}
-                        }}>{c.status==="delivered"?"Stop retries":"Cancel"}</button>}
+                        {["pending","delivered","held"].includes(c.status) && <button className="secondary" disabled={busy} onClick={() => void cancelCommand(c)}>{c.status==="delivered"?"Stop retries":"Cancel"}</button>}
                         <span className={`command-status ${c.status}`}>
                           {c.delivery_uncertain
                             ? "Expired · unconfirmed"
@@ -907,7 +914,7 @@ function App() {
                 </section>
               </div>
               <PhoneDiagnostics key={device.id} phone={device} installations={profiles.filter(p => p.enrolled).map(p => ({ ...p, name: profileName(device, p.id) ?? p.name }))}
-                request={diagnosticsRequest?.phoneId === device.id ? diagnosticsRequest : undefined} pending={diagnosticsPending}
+                request={diagnosticsRequest?.phoneId === device.id ? diagnosticsRequest : undefined} waiting={diagnosticsWaiting} onCancel={request => void cancelCommand(request)}
                 now={serverNow()} busy={busy} release={release} onRun={id => void send("diagnostics", undefined, id)} />
               </> : <section className="panel care-card"><h2>No paired phones</h2><p>Add a phone to use recovery controls.</p></section>}
             </>

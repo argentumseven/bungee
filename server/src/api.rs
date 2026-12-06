@@ -205,6 +205,7 @@ pub async fn devices(State(app): State<App>, headers: HeaderMap) -> ApiResult<Js
         row["check_interval_s"] = json!(check);
         row["contact_window_s"] = json!(crate::profiles::contact_window(check));
     }
+    crate::profiles::rehold_uncollected(&db)?;
     let mut q=db.prepare("SELECT id,device_id,kind,created,expires,status,result,receipt_received_at,canceled_at,canceled_after_offer,hold_for FROM commands ORDER BY created DESC LIMIT 50")?;
     let commands=q.query_map([],|r| Ok(json!({"id":r.get::<_,String>(0)?,"device_id":r.get::<_,String>(1)?,"kind":r.get::<_,String>(2)?,"created":r.get::<_,i64>(3)?,"expires":r.get::<_,i64>(4)?,"hold_for":r.get::<_,Option<String>>(10)?,"status":if r.get::<_,i64>(4)?<now() && ["pending","delivered","held"].contains(&r.get::<_,String>(5)?.as_str()) {"expired".to_owned()} else {r.get(5)?},"result":r.get::<_,Option<String>>(6)?,"receipt_received_at":r.get::<_,Option<i64>>(7)?,"canceled_at":r.get::<_,Option<i64>>(8)?,"canceled_after_offer":r.get::<_,bool>(9)?,"delivery_uncertain":r.get::<_,String>(5)?=="delivered" && r.get::<_,i64>(4)?<now()})))?.collect::<Result<Vec<_>,_>>()?;
     let time = now();
@@ -1002,7 +1003,7 @@ pub async fn ack(
         store::audit(&db, "command.receipt", Some(&id), &input.status)?;
         // Android switched profiles before a profile request ran: it waits for its profile again.
         // The phone's own result stays unchanged so a repeated receipt still settles.
-        if input.status == "rejected"
+        if ["rejected", "failed"].contains(&input.status.as_str())
             && crate::profiles::PROFILE_SWITCHED.contains(&input.result.as_str())
         {
             crate::profiles::requeue(&db, &input.id)?;

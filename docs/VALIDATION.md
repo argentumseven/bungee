@@ -2,6 +2,21 @@
 
 The maintainer reports successful real-device operation. This record primarily covers automated checks and their limits; device/build-specific physical test results have not yet been recorded here, and an independent security audit is not documented. The [device procedure](RECOVERY_CONTROLS.md#physical-device-checks) covers camera/boot acceptance; [SAFETY.md](SAFETY.md) covers local recovery and removal.
 
+## 1.1.29: waiting requests on a real phone with two profiles
+
+**Defects found on a GrapheneOS phone running 1.1.28.** (1) A diagnostics request for a secondary profile stayed "Request waiting for this installation" with a disabled button until it expired; the panel offered no way to withdraw it. (2) On switching to a profile, the phone polls before it syncs, so a request released by that sync was collected only at the next check-in. (3) A released request that its profile never collected expired after the normal command lifetime instead of waiting out its 24 hours. (4) Diagnostics interrupted by a switch fail with "Android switched profiles before the checks finished…", which the server did not recognize as a profile switch. (5) The phone's **Last check-in** was set only by GPS uploads, so a companion never showed one. (6) A report's "This linked profile is in the foreground" line read as current long after the checks ran.
+
+**Fixes.** The diagnostics row shows the waiting request's state and **Cancel request** / **Stop retries**. `/v1/sync` returns `commands_waiting` after releasing held requests, and the 1.1.29 app schedules its next cycle two seconds later when it is set. Pending (never offered) rows with `hold_for` whose lifetime passed return to `held` under the main installation, without the foreground flag, until `created + 24 h`; the sweep runs before releases and before the dashboard lists commands. The interrupted-diagnostics string joins the profile-switch strings, matched for `rejected` or `failed` receipts. Diagnostics on a profile phone add an **Active profile now** server check (info). The phone overview lists each profile's last check-in, and the app updates **Last check-in** after every successful cycle.
+
+| Check | Result |
+| --- | --- |
+| Rust | `cargo fmt --check`, all-target clippy with warnings denied, locked build and 26 unit tests pass |
+| API (`npm test`) | 36 TypeScript-helper tests pass; 152 of 153 API tests pass. New: a released request its profile never collected waits again (and is not returned once offered), `commands_waiting` after a release, an interrupted diagnostics run waits again, and **Active profile now** while a profile is in front and while none is. The one failure is the existing root-only "unreadable regional metadata" case |
+| Browser | Pending: recorded in a follow-up commit once the run finishes |
+| Android | The two app changes (a flag from the sync response and the check-in timestamp) are built and unit-tested by CI; they were not compiled here |
+| Documentation | 143 Python tests and the image check pass |
+| Not run | Firefox; physical-device behavior, in particular the immediate recheck after a profile switch on GrapheneOS |
+
 ## 1.1.28: requests that wait for a profile, freshness by check-in interval
 
 **Defects.** (1) On a phone with Android profiles the server refused profile commands (409) while no profile was confirmed in front, and sent a request for a chosen background profile to it immediately, where Android would not run it. (2) Contact, focus and camera freshness used fixed 90 to 180 second windows, so a phone on **Battery saver** or **Low power** looked out of contact, unfocused or stale between normal check-ins. (3) Commands expired 300 seconds after creation regardless of the phone's command-check interval (up to 30 minutes). (4) An installation's connection profile showed **Not reported** with no reason, and a refused status report left no trace. (5) The oversized-upload test intermittently failed with EPIPE: the server answered 413 and closed while `fetch` was still writing the body.
