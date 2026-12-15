@@ -12,14 +12,7 @@ The [validation record](VALIDATION.md) identifies tested behavior and outstandin
 
 Only the phone's Bungee API traffic enters its app-contained WireGuard stack. Administrator HTTPS uses a separate internal management network. DNS relay listeners, redirection and outbound resolver exceptions are absent.
 
-```mermaid
-flowchart LR
-  Phone[Phone Bungee userspace stack] -->|Encrypted UDP, chosen port| WG[Server kernel WireGuard]
-  WG -->|wg0 TCP 8081| API[Rust device API]
-  Browser[Internal administrator browser] -->|eth0 HTTPS 8443| Admin[Rust administration]
-  API --> DB[(Local encrypted storage)]
-  Admin --> DB
-```
+[![The phone sends encrypted UDP to WireGuard on the configured port. The Rust device API receives TCP on wg0 port 8081. Internal administrators use HTTPS on eth0 port 8443. Both paths use local encrypted SQLite storage.](images/network-paths.png)](images/network-paths.png)
 
 The phone's address belongs to its app-contained userspace TCP/IP stack. The outer UDP flow enters the host's Docker port publication, crosses the bridge/veth into `eth0`, and reaches kernel WireGuard. After decapsulation, `wg0` delivers the inner TCP connection locally to `10.77.0.1:8081` through INPUT. It does not traverse the namespace's FORWARD chain or another container network. The phone peer has `AllowedIPs=10.77.0.1/32`; the server peer has `AllowedIPs=P/32`.
 
@@ -64,9 +57,9 @@ The gateway is more privileged than Rust: it needs NET_ADMIN to create WireGuard
 
 Host storage sits outside the containers' shared network namespace. The unlock key and backup identity are separate host-only files; neither is mounted into a runtime container.
 
-[![Bungee storage security: host-key unlock of LUKS2, cold age-encrypted backups, authentication before restoration, and separate host-only backup identity.](https://github.com/argentumseven/bungee/blob/d49a19e19d50e039eb82fc4587270a5e3de59003/docs/images/storage-lifecycle.png?raw=true)](https://github.com/argentumseven/bungee/blob/d49a19e19d50e039eb82fc4587270a5e3de59003/docs/images/storage-lifecycle.png)
+[![Bungee storage security: host-key unlock of LUKS2, cold age-encrypted backups, authentication before restoration, and separate host-only backup identity.](images/storage-lifecycle.png)](images/storage-lifecycle.png)
 
-[Open the full-size storage picture](https://github.com/argentumseven/bungee/blob/d49a19e19d50e039eb82fc4587270a5e3de59003/docs/images/storage-lifecycle.png).
+[Open the full-size storage picture](images/storage-lifecycle.png).
 
 The cold snapshot also includes the CA and leaf keys. The filesystem and archive encryption use different keys. A host-stored unlock key enables unattended startup; it does not protect against a running host/root compromise or a full-host copy that also contains the key.
 
