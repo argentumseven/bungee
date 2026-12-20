@@ -9,6 +9,72 @@ import {phone} from "./support/phone.mjs";
 import {readFile} from "node:fs/promises";
 import {randomUUID} from "node:crypto";
 
+test("sharing recovery needs command approval on the main phone, not temporary Locate permission", async t => {
+  const f = await fixture(t);
+  const kind = "recover_sharing";
+  const main = await phone(f, { profiles: true, capabilities: ["stop_all"] });
+  const companion = await phone(f, { primaryDeviceId: main.id, capabilities: [kind] });
+  const path = `/api/devices/${main.id}/commands`;
+  const queue = () => f.admin(path, "POST", { kind });
+  const report = async (consent, gps_access) => {
+    const r = await main.request("/v1/sync", { report: {
+      recovery_consent: consent, delivery: { reported_at: Math.floor(Date.now() / 1000), gps_access },
+    } });
+    assert.equal(r.status, 200);
+  };
+  const telemetry = async capabilities => {
+    const r = await main.request("/v1/telemetry", { battery: 53, charging: true, device_owner: false, capabilities });
+    assert.equal(r.status, 200);
+  };
+  const poll = async p => (await p.request("/v1/commands", {})).json();
+  assert.equal((await poll(main)).supports_sharing_recovery, true);
+  assert.equal((await poll(companion)).supports_sharing_recovery, false);
+  assert.equal((await f.admin(`/api/devices/${companion.id}/commands`, "POST", { kind })).status, 403);
+  assert.equal((await companion.request("/v1/sync", { report: { recovery_consent: true, profile_capabilities: [kind] } })).status, 400);
+  await report(true, "provider_disabled");
+  assert.equal((await queue()).status, 400, "old apps do not advertise recovery");
+  await telemetry([kind, "stop_all"]);
+  await report(false, "permission_denied");
+  assert.equal((await queue()).status, 400, "more recent command withdrawal wins");
+  await report(true, "disabled");
+  assert.equal((await f.admin(path, "POST", { kind }, { Origin: "https://evil.invalid" })).status, 403);
+  f.sql("UPDATE devices SET last_contact=last_contact-3600 WHERE id=?", [main.id]);
+  const queued = await queue();
+  assert.equal(queued.status, 200);
+  const { id } = await queued.json();
+  assert.equal(f.sql("SELECT expires-created FROM commands WHERE id=?", [id])[0][0], 300);
+  assert.equal((await queue()).status, 400, "no stacked retries during an outage");
+  assert.deepEqual((await poll(companion)).commands, []);
+  assert.deepEqual((await poll(main)).commands.map(c => [c.id, c.kind]), [[id, kind]]);
+  const claim = async id => (await (await main.request("/v1/command-check", { id })).json()).allowed;
+  assert.equal(await claim(id), true);
+  assert.equal(await claim(id), false, "a lost receipt cannot repeat recovery");
+  await telemetry([kind, "stop_all"]);
+  const result = "Check-in accepted. Automatic GPS sharing is off.";
+  assert.equal((await main.request("/v1/ack", { id, status: "executed", result, attempted_at: Math.floor(Date.now() / 1000) })).status, 200);
+  const state = await (await f.admin("/api/devices")).json();
+  assert.equal(state.commands.find(c => c.id === id).result, result);
+  assert.equal(state.devices[0].management.delivery.gps_access, "disabled");
+  assert.equal(state.devices[0].last_location, null);
+  await report(true, "inactive_profile");
+  const slow = await f.admin(`/api/devices/${main.id}/connection`, "POST", { expected_revision: 0,
+    settings: { profile: "low_power", intervals: {command_check_s: 300, gps_sample_s: 900, gps_upload_s: 900, status_s: 900} } });
+  assert.equal(slow.status, 200);
+  const canceled = await (await queue()).json();
+  assert.equal(canceled.expires - canceled.created, 660, "allow two checks on the low-power profile");
+  assert.equal((await f.admin(`${path}/${canceled.id}`, "DELETE")).status, 200);
+  assert.deepEqual((await poll(main)).commands, []);
+  const expired = await (await queue()).json();
+  f.sql("UPDATE commands SET expires=created-1 WHERE id=?", [expired.id]);
+  assert.deepEqual((await poll(main)).commands, []);
+  const offered = await (await queue()).json();
+  await poll(main);
+  assert.equal((await f.admin(path, "POST", { kind: "stop_all" })).status, 200);
+  assert.equal(await claim(offered.id), false);
+  await telemetry(["stop_all"]);
+  assert.equal((await queue()).status, 400, "capability withdrawal wins even with earlier approval");
+});
+
 test("manual profile pictures target only the selected locally enabled profile",async t=>{
  const f=await fixture(t),main=await phone(f,{profiles:true,capabilities:["take_picture","stop_all"]});
  const sandbox=await phone(f,{name:"Sandbox",primaryDeviceId:main.id,capabilities:["take_picture","stop_all"]});

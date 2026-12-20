@@ -26,6 +26,7 @@ class SharingHistoryTest {
         assertEquals("system", SharingHistory.classifyExit(ApplicationExitInfo.REASON_LOW_MEMORY).category)
         assertEquals("unknown", SharingHistory.classifyExit(ApplicationExitInfo.REASON_UNKNOWN).category)
         assertEquals(SharingReason.ANDROID_USER_STOPPED, SharingHistory.classifyExit(ApplicationExitInfo.REASON_USER_REQUESTED))
+        assertEquals(SharingReason.ANDROID_USER_STOPPED, SharingHistory.classifyExit(ApplicationExitInfo.REASON_USER_STOPPED))
         assertEquals("system", SharingHistory.classifyExit(999).category)
     }
     @Test fun anUndetectedExitHasNoInventedStopTime() {

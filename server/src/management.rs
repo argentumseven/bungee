@@ -174,6 +174,8 @@ pub struct DeliveryReport {
     /// Newest usable fix the phone itself obtained, and how many sampling attempts in a row failed.
     pub last_fix_at: Option<i64>,
     pub fix_failures: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restart_allowed: Option<bool>,
 }
 impl DeliveryReport {
     fn valid(&self) -> bool {
@@ -187,6 +189,8 @@ impl DeliveryReport {
                     "paused",
                     "disabled",
                     "permission_denied",
+                    "provider_disabled",
+                    "inactive_profile",
                     "start_restricted",
                     "needs_foreground_start",
                     "foreground",

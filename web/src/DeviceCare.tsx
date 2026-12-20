@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import { RecoveryMessagePreview } from "./RecoveryMessagePreview";
+import { gpsAccessLabel } from "./SharingRecovery";
 import { LOCATION_REQUEST_MESSAGE } from "./activityText";
 import { profileName, type PhoneProfiles } from "./PhoneStatus";
 import { CAMERA_STALE_SECONDS, cameraProtection } from "./cameraProtection";
@@ -326,7 +327,7 @@ export function DeviceCare({
                       <dl className="care-health">
                         <div>
                           <dt>GPS access at last report</dt>
-                          <dd>{({background: "Background permission granted", foreground: "Active · background restart not permitted", needs_foreground_start: "Paused · open Bungee to resume GPS", start_restricted: "Paused · Android restricted the location service", location_services_off: "Paused · Android location services are off", permission_denied: "Paused · precise permission missing", disabled: "Sharing disabled", paused: "Paused"} as Record<string,string>)[report.delivery.gps_access ?? ""] ?? "Not reported by this app"}</dd>
+                          <dd>{gpsAccessLabel(report.delivery.gps_access)}</dd>
                         </div>
                         <div>
                           <dt>Android location services</dt>

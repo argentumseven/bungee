@@ -779,18 +779,21 @@ test("live server: household enrollment, device signatures, commands, and revoca
           oldest_queued_at: 1000,
           pending_receipts: 2,
           gps_access: "needs_foreground_start",
+          restart_allowed: false,
         },
       };
       assert.equal((await signed("/v1/sync", { report })).status, 200);
       const saved = await (await admin(`/api/devices/${id}/policy`)).json();
       assert.equal(saved.report.delivery.queued_fixes, 120);
       assert.equal(saved.report.delivery.gps_access, "needs_foreground_start");
+      assert.equal(saved.report.delivery.restart_allowed, false);
       for (const value of [
         { queued_fixes: 10081 },
         { pending_receipts: 101 },
         { dropped_fixes: 9007199254740992 },
         { reported_at: 0 },
         { gps_access: "unrestricted" },
+        { restart_allowed: "yes" },
       ])
         assert.equal(
           (

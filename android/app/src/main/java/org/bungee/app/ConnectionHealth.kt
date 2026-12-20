@@ -6,17 +6,37 @@ import android.net.NetworkCapabilities
 import org.json.JSONObject
 import kotlin.math.abs
 
-/** Signed API probes, not packet loss or reachability of unrelated Internet services. */
-object ConnectionHealth {
-    private val since=System.currentTimeMillis()/1000
+/** A corrected wall clock or a long suspension must not invalidate every subsequent sync. */
+internal class ProbeStats(private var since: Long) {
     private var attempts=0L; private var succeeded=0L; private var last: Long?=null
     private var mean=0.0; private var jitter=0.0
-    @Synchronized fun success(rtt: Long) {
+    fun success(rtt: Long) {
         attempts++; succeeded++
-        mean=if (succeeded==1L) rtt.toDouble() else mean*0.8+rtt*0.2
+        if (rtt !in 0L..86_400_000L) { last = null; return }
+        mean=if (last==null) rtt.toDouble() else mean*0.8+rtt*0.2
         last?.let { jitter=jitter*0.8+abs(rtt-it)*0.2 }; last=rtt
     }
-    @Synchronized fun failed() { attempts++ }
+    fun failed() { attempts++ }
+    fun snapshot(now: Long): JSONObject {
+        if (now < since) {
+            since = now
+            attempts = 0
+            succeeded = 0
+            last = null
+            mean = 0.0
+            jitter = 0.0
+        }
+        return JSONObject().put("since", since).put("reported_at", now)
+            .put("attempts", attempts).put("succeeded", succeeded)
+            .put("last_rtt_ms", last ?: JSONObject.NULL).put("mean_rtt_ms", mean.toLong()).put("jitter_ms", jitter.toLong())
+    }
+}
+
+/** Signed probes of the household API only. */
+object ConnectionHealth {
+    private val probes = ProbeStats(System.currentTimeMillis()/1000)
+    @Synchronized fun success(rtt: Long) = probes.success(rtt)
+    @Synchronized fun failed() = probes.failed()
     @Synchronized fun report(context: Context): JSONObject {
         val cm=context.getSystemService(ConnectivityManager::class.java)
         val caps=runCatching { cm.getNetworkCapabilities(cm.activeNetwork) }.getOrNull()
@@ -27,10 +47,9 @@ object ConnectionHealth {
                 context.applicationContext.getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo.rssi.takeIf { it in -126..-1 }
             else null
         }.getOrNull()
-        return JSONObject().put("since",since).put("reported_at",System.currentTimeMillis()/1000)
+        return probes.snapshot(System.currentTimeMillis()/1000)
             .put("connection",kind).put("system_vpn",vpn ?: JSONObject.NULL)
-            .put("signal_dbm",signal ?: JSONObject.NULL).put("attempts",attempts).put("succeeded",succeeded)
-            .put("last_rtt_ms",last ?: JSONObject.NULL).put("mean_rtt_ms",mean.toLong()).put("jitter_ms",jitter.toLong())
+            .put("signal_dbm",signal ?: JSONObject.NULL)
     }
     fun systemVpn(context: Context): Any = report(context).get("system_vpn")
     private fun kindOf(caps: NetworkCapabilities?) = when {

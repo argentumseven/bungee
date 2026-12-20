@@ -50,15 +50,20 @@ object SharingHistory {
             state.remove("active")
         }
     }
-    fun recover(context: Context) = change(context) { state ->
-        val active = state.optJSONObject("active") ?: return@change
-        val previous = runCatching {
-            context.getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(context.packageName, active.getInt("pid"), 8)
-                .filter { it.timestamp / 1000 >= active.getLong("since") }.maxByOrNull { it.timestamp }
-        }.getOrNull()
-        val reason = previous?.let { classifyExit(it.reason) } ?: SharingReason.UNEXPECTED_EXIT
-        SharingEventJournal.append(state, SharingEvent.create(reason, now(), previous?.timestamp?.div(1000)))
-        state.remove("active")
+    fun recover(context: Context): SharingReason? {
+        var recovered: SharingReason? = null
+        change(context) { state ->
+            val active = state.optJSONObject("active") ?: return@change
+            val previous = runCatching {
+                context.getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(context.packageName, active.getInt("pid"), 8)
+                    .filter { it.timestamp / 1000 >= active.getLong("since") }.maxByOrNull { it.timestamp }
+            }.getOrNull()
+            val reason = previous?.let { classifyExit(it.reason) } ?: SharingReason.UNEXPECTED_EXIT
+            recovered = reason
+            SharingEventJournal.append(state, SharingEvent.create(reason, now(), previous?.timestamp?.div(1000)))
+            state.remove("active")
+        }
+        return recovered
     }
     internal fun classifyExit(reason: Int): SharingReason = when (reason) {
             ApplicationExitInfo.REASON_CRASH -> SharingReason.CRASH

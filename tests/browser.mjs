@@ -271,7 +271,7 @@ test("dashboard browser: sign in, enrollment, navigation, and mobile layout", as
       battery: 72,
       charging: false,
       device_owner: false,
-      capabilities: ["reboot", "locate", "ring", "message", "lock"],
+      capabilities: ["reboot", "locate", "ring", "message", "lock", "recover_sharing"],
       locations: Array.from({ length: 10 }, (_, i) => ({
         latitude: 37.78 + i * 0.0003,
         longitude: -122.42 + i * 0.0005,
@@ -318,6 +318,7 @@ test("dashboard browser: sign in, enrollment, navigation, and mobile layout", as
           dropped_fixes: 3,
           oldest_queued_at: Math.floor(Date.now() / 1000) - 14400,
           pending_receipts: 2,
+          gps_access: "background",
         },
         revision: 0,
         android_version: "16",
@@ -489,12 +490,12 @@ test("dashboard browser: sign in, enrollment, navigation, and mobile layout", as
   await t.test("locally armed camera reports and authenticated photo gallery remain bounded and erasable", async () => {
     const epoch = (await phoneRequest("/v1/commands", {})).photo_epoch;
     const fixtureImage = await readFile("tests/fixtures/recovery-test.jpg");
-    const captured = await phoneRequest("/v1/telemetry", {battery:72,charging:false,device_owner:false,capabilities:["locate","ring","message","lock"],photo_epoch:epoch,
+    const captured = await phoneRequest("/v1/telemetry", {battery:72,charging:false,device_owner:false,capabilities:["locate","ring","message","lock","recover_sharing"],photo_epoch:epoch,
       recovery_photo:{id:randomUUID(),captured_at:Math.floor(Date.now()/1000),failed_attempts:0,reason:"local_test",jpeg:fixtureImage.toString("base64")}});
     assert.ok(captured.accepted_photo);
     const saved = await page.evaluate(async id => (await fetch(`/api/devices/${id}/policy`)).json(), phone.bundle.device_id);
     // The phone's own opt-in decides what the dashboard shows: a camera disabled on the phone is never armed.
-    await phoneRequest("/v1/sync",{report:{revision:saved.revision,recovery_consent:true,lost_mode_active:true,camera:{enabled:false,armed:false,pending:0,dropped:0,status:"Off",reported_at:Math.floor(Date.now()/1000)}}});
+    await phoneRequest("/v1/sync",{report:{revision:saved.revision,recovery_consent:true,lost_mode_active:true,delivery:{reported_at: Math.floor(Date.now()/1000),gps_access:"background"},camera:{enabled:false,armed:false,pending:0,dropped:0,status:"Off",reported_at:Math.floor(Date.now()/1000)}}});
     await page.getByRole("button",{name:"Device care",exact:true}).click();
     const protection = page.getByRole("list",{name:"Theft-photo protection by Android profile"});
     await protection.getByText("Off on the phone",{exact:true}).waitFor();

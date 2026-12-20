@@ -58,6 +58,7 @@ import { diagnosticsReadiness } from "./diagnosticsReadiness";
 import { installationCamera, recoveryCamera, reportedBackground } from "./recoveryCamera";
 import { SharingHistory } from "./SharingHistory";
 import { ActivityLog } from "./ActivityLog";
+import { SharingRecovery } from "./SharingRecovery";
 import { MapManager } from "./MapManager";
 import { AppUpdates } from "./AppUpdates";
 import { ServerUpdates } from "./ServerUpdates";
@@ -88,7 +89,8 @@ type Device = PhoneProfiles & {
   capabilities: string[];
   network?: NetworkObservation | null;
   management_report_at?: number | null;
-  management?: { connection_health?: Health | null; foreground_user?: boolean | null; camera?: { armed: boolean } | null };
+  management?: { connection_health?: Health | null; foreground_user?: boolean | null; camera?: { armed: boolean } | null;
+    recovery_consent?: boolean; delivery?: { gps_access?: string | null; restart_allowed?: boolean } | null };
   last_location?:Location|null;
   binding_released?:boolean;
   telemetry: null | {
@@ -380,6 +382,7 @@ function App() {
       if (kind === "diagnostics") setDiagnosticsRequest({ id: queued.id, created: queued.created, expires: queued.expires, phoneId: device.id,
         deviceId: held ? waitingFor : queued.device_id, profileName: destination, holdFor: held ? queued.hold_for : undefined });
       else if (held) setToast(heldToast(queued.hold_for, nameOf));
+      else if (kind === "recover_sharing") setToast(`Sharing recovery queued until ${new Date(queued.expires * 1000).toLocaleTimeString()}. Check Recent commands for the phone’s response.`);
       else if (kind === "take_picture") setToast(`Picture requested in ${destination}. Check Recent commands for its response.`);
       else setToast((scoped || queued.device_id !== device.id) && device.profiles_enabled ? `Command queued for ${destination}.` : "Command queued. Check Recent commands for the phone’s response.");
       setModal(null);
@@ -755,6 +758,8 @@ function App() {
                   <div className="recovery-controls-body">
                     <button className="stop-actions" disabled={busy || !device?.enrolled || !device.capabilities.includes("stop_all")} onClick={() => send("stop_all")}><VolumeX size={18}/> Stop all Bungee actions <small>Stop sound, flash and remote GPS; clear messages and lost mode</small></button>
                     <p className="fine">A stop waits for the phone to connect. It cancels outstanding commands. It cannot unlock Android after a screen lock has already happened.</p>
+                    <SharingRecovery phone={device} busy={busy} now={serverNow()} onRecover={() => send("recover_sharing")}
+                      pending={commands.some(c => c.device_id === device?.id && c.kind === "recover_sharing" && ["pending", "delivered"].includes(c.status))} />
                     <p className="fine">Refresh location makes a temporary GPS request even when automatic GPS sharing is off. Approved recovery commands and location permission are required. A locally stopped or offline app must reconnect before it can receive the request.</p>
                     {device.profiles_enabled && <div className="command-target">
                       <label htmlFor="command-profile">Target for profile commands</label>

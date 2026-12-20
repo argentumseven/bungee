@@ -241,6 +241,7 @@ const CAPABILITIES: &[&str] = &[
     "locate",
     "diagnostics",
     "best_guess",
+    "recover_sharing",
     "ring",
     "ring_flash",
     "flash",
@@ -676,6 +677,24 @@ pub async fn command(
         return Err(bad("The phone has not granted this capability"));
     }
     let tx = db.unchecked_transaction()?;
+    if input.kind == "recover_sharing" {
+        // A policy sync can withdraw command consent before the next telemetry upload.
+        let approved: bool = tx.query_row(
+            "SELECT COALESCE(json_extract(management_report,'$.recovery_consent'),0) FROM devices WHERE id=?",
+            [&id],
+            |r| r.get(0),
+        )?;
+        if !approved {
+            return Err(bad("Approve household commands on the phone first"));
+        }
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM commands WHERE device_id=? AND kind='recover_sharing' AND status IN ('pending','delivered') AND expires>?)",
+            params![id, now()],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(bad("A sharing recovery request is already waiting"));
+        }
+    }
     if input.kind == "stop_all" {
         // Stop requests bypass a full queue and invalidate old offers in the same commit.
         tx.execute("UPDATE commands SET status='canceled',canceled_at=?,canceled_after_offer=(status='delivered'),result='Canceled by Stop all actions' WHERE device_id=? AND status IN ('pending','delivered','held')",params![now(),id])?;
@@ -871,7 +890,8 @@ pub async fn poll(
             params![now(), id],
         )?;
     }
-    if crate::profiles::companion(&db, &id)? {
+    let companion = crate::profiles::companion(&db, &id)?;
+    if companion {
         db.execute("UPDATE commands SET status='rejected',result='Not available to a profile companion' WHERE device_id=? AND kind NOT IN (SELECT value FROM json_each(?)) AND status IN ('pending','delivered')",
             params![id, serde_json::to_string(crate::profiles::COMMANDS).unwrap()])?;
     }
@@ -891,7 +911,7 @@ pub async fn poll(
     )?;
     let epoch = crate::profiles::gps_epoch(&db, &id)?;
     Ok(Json(
-        json!({"commands":list,"diagnostics_supported":true,"profile_focus_supported":true,"profile_gps_supported":true,"camera_opt_in_supported":true,"connection_policy_supported":true,"gps_epoch":epoch,"photo_epoch":db.query_row("SELECT photo_epoch FROM devices WHERE id=?",[&id],|r|r.get::<_,String>(0))?,"server_time":now()}),
+        json!({"commands":list,"supports_sharing_recovery":!companion,"diagnostics_supported":true,"profile_focus_supported":true,"profile_gps_supported":true,"camera_opt_in_supported":true,"connection_policy_supported":true,"gps_epoch":epoch,"photo_epoch":db.query_row("SELECT photo_epoch FROM devices WHERE id=?",[&id],|r|r.get::<_,String>(0))?,"server_time":now()}),
     ))
 }
 #[derive(Deserialize)]

@@ -24,7 +24,7 @@ class ProfileCompanionPolicyTest {
         assertThrows(IllegalArgumentException::class.java){ProfileCompanionPolicy.isCompanion(bundle)}
     }
     @Test fun forgedSharedHardwareCommandsCannotExecuteInACompanion() {
-        for(kind in listOf("ring","ring_flash","flash","lock","reboot")) {
+        for(kind in listOf("recover_sharing","ring","ring_flash","flash","lock","reboot")) {
             assertFalse(kind,ProfileCompanionPolicy.permits(true,kind))
             assertTrue(kind,ProfileCompanionPolicy.permits(false,kind))
         }

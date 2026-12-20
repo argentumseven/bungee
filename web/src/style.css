@@ -2204,6 +2204,26 @@ select:not(:disabled):hover { border-color: var(--accent-border); }
 .recovery-controls-body > .fine, .care-card > .fine { font-size: 12px; line-height: 1.6; }
 .recovery-controls-body > .fine { margin-top: 8px; }
 .stop-actions:disabled {opacity:.5;cursor:not-allowed}
+.sharing-recovery {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin: 16px 0;
+  padding: 16px 18px;
+  border-radius: 10px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.sharing-recovery > div { flex: 1 1 240px; }
+.sharing-recovery strong { display: block; color: var(--text); margin-bottom: 3px; }
+.sharing-recovery p + p { margin-top: 5px; }
+.sharing-recovery .primary { min-height: 44px; }
+@media (max-width: 600px) {
+  .sharing-recovery .primary { width: 100%; }
+}
 @media(max-width:600px){.tracking-tabs button{flex-basis:42%;font-size:11px}.history-filters label{flex-basis:100%}.history-filters button{flex:1 1 130px}}
 
 .map-setup-notice{padding:16px;display:flex;flex-direction:column;align-items:flex-start;gap:10px;border-bottom:1px solid var(--border);font-size:12px;background:var(--soft)}.map-setup-notice span{font-size:11px;color:var(--secondary)}.map-street-label{margin:0;padding:12px 16px;border-top:1px solid var(--border);font-size:11px;line-height:1.7}

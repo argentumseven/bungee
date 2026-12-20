@@ -239,6 +239,10 @@ class Identity(context: Context) {
         cipher.doFinal(data.copyOfRange(12, data.size)).toString(Charsets.UTF_8)
     }
     companion object {
+        internal fun hasSavedEnrollment(context: Context): Boolean {
+            val saved = context.getSharedPreferences("identity", Context.MODE_PRIVATE)
+            return saved.getBoolean("enrolled", false) && saved.contains("bundle")
+        }
         private const val COMMAND_CONSENT = "recovery_command_consent_v2"
         private val identityInitialization = Any()
         private val locationPreference = CheckedPreference(failureValue = false)

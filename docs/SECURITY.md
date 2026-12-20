@@ -73,7 +73,7 @@ The CA private key stays host-only; Rust receives only a read-only leaf certific
 4. The user explicitly consents and establishes the app-contained WireGuard tunnel. The current build exposes no Android VPN service or managed DNS/always-on mode. The phone submits the invitation and its signing public key, plus an ECDSA proof over `BUNGEE-ENROLL-V1\n<token>\n<wg-public>\n<signing-public>`.
 5. The server checks the invitation, approved peer, source tunnel address, and proof, then consumes the invitation and binds the signing key. A loopback source-address exception exists only for the HTTP loopback development server; production HTTPS configurations do not allow it.
 
-There is no remote unattended enrollment and no server-generated phone private key. A compromised administrator or a stolen, still-valid invitation is within the provisioning trust boundary. Do not photograph or publish invitations. After an interrupted enrollment, **Retry saved pairing** confirms an already-bound signing identity through signed policy sync. An expired, never-enrolled invitation can be reissued with the same WireGuard public key. Reissue rotates its token and PSK; paired identities cannot be rebound.
+There is no remote unattended enrollment and no server-generated phone private key. A compromised administrator or a stolen, still-valid invitation is within the provisioning trust boundary. Do not photograph or publish invitations. After an interrupted enrollment, **Retry saved pairing & start sharing** confirms an already-bound signing identity through signed policy sync. An expired, never-enrolled invitation can be reissued with the same WireGuard public key. Reissue rotates its token and PSK; paired identities cannot be rebound.
 
 ## Signed device requests
 

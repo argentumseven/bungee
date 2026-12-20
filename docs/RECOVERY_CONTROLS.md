@@ -2,6 +2,33 @@
 
 [Sharing history and temporary Locate](SHARING_HISTORY.md) describes manual stops, crashes/errors, delayed offline reports and bounded GPS requests when automatic sharing is off.
 
+## Recover sharing
+
+Update the server first, then install the matching signed phone app (1.1.30 or later). Open **Devices**, select the phone and find **Recover sharing** under **Recovery commands**. The button becomes available after the main phone reports support and local approval for **Household commands**. It works even when **Refresh location** is unavailable.
+
+![Recover sharing with a GPS startup restriction and reboot recovery turned off](screenshots/recover-sharing.png)
+
+The timestamp shows when the server received the main phone's last status report. A connected companion cannot answer for an offline main phone. A request expires after five minutes or two command checks plus a minute, whichever is longer. The dashboard shows the expiry time when you send it. Use **Cancel** to withdraw a pending request or **Stop retries** after it has been offered. You can check the phone's receipt in **Recent commands**.
+
+| Last report or receipt | What happens next |
+| --- | --- |
+| GPS service active | The phone sends a fresh check-in with its current capabilities. A check-in does not confirm a new GPS fix. |
+| Android blocked GPS startup | Bungee retries the location service if automatic GPS is enabled, Android Location is available and both precise and background location are granted. If Android still refuses, open Bungee and tap **Resume GPS from this screen**. |
+| GPS sharing off, permission missing or Android Location unavailable | The check-in can still work. Change settings locally if you want automatic GPS. |
+| Main profile in the background | The main phone can check in. Android supplies GPS to the active profile. Check that profile’s diagnostics and local sharing settings. |
+| Reboot recovery off | Turn on **Resume after restart** on the phone to reconnect after reboot or an app update. |
+| App stopped or phone offline | Restore connectivity or open Bungee and resume sharing locally. Check **Tracking → Sharing history** after the next sync for a recorded stop or error. |
+
+Recovery rechecks the phone's current permissions when it runs. It cannot clear a local stop, grant permissions, enable automatic sharing, change the restart preference or arm a camera. It uses a check-in without location data. Already approved GPS sampling and queued uploads run independently. For a single fresh GPS attempt, use **Refresh location**.
+
+### If Android interrupts sharing
+
+The phone can recover independently of the dashboard and **Household commands**. A session becomes eligible when an approved start reaches the foreground. A saved pairing or an old check-in alone cannot start it. After upgrading from an earlier app, open Bungee and tap **Start sharing** if automatic startup is off.
+
+Android can restart the sharing service after process loss. If only the service ends, Bungee schedules one retry after 30 seconds, at most once per 15 minutes. A separate Android job checks every 15 minutes while the session is eligible. Android can delay these checks during sleep or refuse a background start. Opening Bungee on the unlocked phone retries an interrupted session. Use **Retry sharing now** to try again or **Stop sharing** to cancel recovery.
+
+The session applies to the same Android user, boot and app version. **Stop sharing**, the notification's **Stop sharing** action and local recovery all cancel retries. A user stop reported by Android clears the interrupted session. After a force-stop, open Bungee manually. Reconnecting after reboot or an update needs **Resume after restart** or the existing connection approval for theft photos. Automatic GPS recovery in the background requires automatic GPS sharing, precise location and **Allow all the time**. Otherwise the connection can return with GPS paused.
+
 ## Alarm
 
 **Sound alarm** plays the bundled rising/falling siren for up to 30 seconds using Android's alarm audio stream. It saves the current alarm-stream volume, raises it to maximum for playback, and restores it on completion, error or stop. A recovery checkpoint also restores volume on the next service launch after an interrupted process. Routing and interruption settings, including Do Not Disturb, still apply. A muted stream or audio failure can make it inaudible.
@@ -90,11 +117,16 @@ Use a personal test phone with a stable signer. Record the GrapheneOS build, per
 
 | Check | Expected result |
 | --- | --- |
+| Interrupted sharing | Start sharing with **Resume after restart** off. After unexpected process loss, check for a single foreground notification, an automatic start in sharing history and a fresh check-in. If Android blocks the start, open Bungee to retry. |
+| Sharing stopped | Stop in Bungee, from the notification and through offline recovery in separate runs. Wait through a scheduled check, reopen Bungee and reboot. Sharing stays stopped. Also check Android task manager Stop and confirm an Android-reported user stop cancels the session. |
+| Sharing during sleep | Leave the phone locked through Doze and a Wi-Fi to cellular change. Check the poll time after unlock, GPS timestamps, saved uploads and battery use. |
+| Recover sharing | Check **Recent commands** with GPS active, paused, disabled and missing precise or background access. Verify the phone settings stay unchanged. Disconnect through the displayed deadline and confirm expiry. |
+| Sharing after reboot or update | With theft photos off, test **Resume after restart** both ways. A previous session alone cannot authorize a new boot or version. With approval, check for connection after first unlock and the correct GPS permission status. |
 | Manual web picture | Ready phone accepts Take picture while locked or unlocked; gallery labels it as manually requested. Disarmed/older phones cannot accept it. Verify rate limits, Stop all, expiry and capture failures |
 | Local test | Labelled image, capture/receipt times and authenticated gallery. This checks unlocked capture only |
 | Failed PIN/password entries | Three new eligible failures trigger one attempt; a successful unlock resets the streak. Respect Android retry delays |
 | Camera unavailable | Privacy toggle, camera contention and denied permission produce a reported failure without a capture loop |
-| Process loss | Sticky restoration retains the queue, failure streak and rate budget |
+| Camera process loss | A valid same-boot checkpoint retains the failure streak and rate budget. Unsent photos in memory are lost. |
 | Reboot/update | After first Android unlock, both grants allow restoration without a Bungee tap. Test delayed unlock and same-signer updates |
 | Startup failures | Duplicate events, blocked launches, revoked access, storage faults and process death around the saved claim do not create repeated windows; manual recovery remains available |
 | Startup UI | Credential entry stays accessible, large text scrolls, Back/Home/Close work and the close timer runs |
@@ -129,7 +161,7 @@ Queued commands can be canceled individually on the device page. Commands alread
 
 ## Stop current actions
 
-**Stop all Bungee actions** is an actuation stop, including a siren already playing or torch already blinking. It restores Bungee's temporary alarm-volume change, cancels current remote work and pending/offered older commands, clears the recovery message, and disables lost mode/haste. A separate stop poll runs every two seconds while remote actions/alarms/messages/lost mode are active, independently of long GPS waits and photo uploads. Delivery still requires connectivity. The stop request remains available for 24 hours; ordinary action requests expire after five minutes. Receipts distinguish requested, offered and actually completed stops.
+**Stop all Bungee actions** is an actuation stop, including a siren already playing or torch already blinking. It restores Bungee's temporary alarm-volume change, cancels current remote work and pending/offered older commands, clears the recovery message, and disables lost mode/haste. A separate stop poll runs every two seconds while remote actions/alarms/messages/lost mode are active, independently of long GPS waits and photo uploads. Delivery still requires connectivity. The stop request remains available for 24 hours; ordinary action requests wait for at least five minutes, depending on the phone's check-in schedule. Receipts distinguish requested, offered and actually completed stops.
 
 The normal app connection, locally approved sampling, phone keys and permissions remain intact. This is not an Android unlock command. Lock uses only `DevicePolicyManager.lockNow()` and ordinary removable force-lock permission: no credential reset, wipe, owner restriction or remote unlock. Stop invalidates a queued lock; once Android has locked the screen the user unlocks normally.
 

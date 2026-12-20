@@ -2,6 +2,19 @@
 
 The maintainer reports successful real-device operation. This record primarily covers automated checks and their limits; device/build-specific physical test results have not yet been recorded here, and an independent security audit is not documented. The [device procedure](RECOVERY_CONTROLS.md#physical-device-checks) covers camera/boot acceptance; [SAFETY.md](SAFETY.md) covers local recovery and removal.
 
+## 1.1.30 sharing recovery
+
+An approved foreground session can recover from process loss within the same boot and app version. Tests cover saved stops, no prior start, Android exit reasons, retry limits, stale polling with slow connection profiles, task cancellation, unreadable GPS queues, profile selection and location permissions. Server and browser tests use simulated phones to check command approval, expiry, cancellation, receipt display and desktop and mobile layouts.
+
+| Local check | Result |
+| --- | --- |
+| Android and transport | 180 JVM tests passed. Debug and minified unsigned release builds passed for version 1.1.30, code 46. Debug lint found zero errors, 55 warnings and one hint. Native race tests and the transport build passed. |
+| Server | Formatting, locked build, Clippy, 26 Rust tests and the dashboard TLS check passed. |
+| Dashboard and API | Production build, 36 helper tests and 154 API tests passed. All 46 Chromium checks passed across the initial run and a rerun after restoring the location-services label. Two Firefox checks skipped because Firefox was unavailable. |
+| Host | 139 tests passed. Four checks skipped because of unavailable age or systemd tools or read-only system mounts. |
+
+The cause of an individual phone dropping offline needs device evidence. [Physical checks](RECOVERY_CONTROLS.md#physical-device-checks) remain open for process restoration, background start restrictions, sleep, network changes, permission withdrawal, saved stops and reboot.
+
 ## 1.1.29: waiting requests on a real phone with two profiles
 
 **Defects found on a GrapheneOS phone running 1.1.28.** (1) A diagnostics request for a secondary profile stayed "Request waiting for this installation" with a disabled button until it expired; the panel offered no way to withdraw it. (2) On switching to a profile, the phone polls before it syncs, so a request released by that sync was collected only at the next check-in. (3) A released request that its profile never collected expired after the normal command lifetime instead of waiting out its 24 hours. (4) Diagnostics interrupted by a switch fail with "Android switched profiles before the checks finished…", which the server did not recognize as a profile switch. (5) The phone's **Last check-in** was set only by GPS uploads, so a companion never showed one. (6) A report's "This linked profile is in the foreground" line read as current long after the checks ran.

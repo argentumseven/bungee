@@ -121,7 +121,7 @@ Network callbacks, monotonic retries, independent GPS sampling and bounded uploa
 
 ## Restart location permission
 
-Automatic GPS recovery after first unlock requires precise and background location permission, explicitly granted through Android Settings, plus the sharing restart opt-in or standing theft-photo opt-in. The grant is optional and can be revoked normally. Without it, automatic restart can reconnect in a connection-only foreground service and reports GPS paused; open Bungee and resume GPS from the visible screen. A blocked foreground-service start is reported inside Bungee without posting a reboot reminder. No identity or GPS access is promised before first unlock. Physical GrapheneOS cold-boot/lock/Doze acceptance is still open; see [outstanding device tests](VALIDATION.md#uncompleted-device-and-deployment-checks).
+Automatic GPS recovery in the background needs automatic GPS sharing and precise and background location permissions. A new boot or app version also requires the sharing restart opt-in or the standing theft-photo opt-in and first unlock. The grant is optional and can be revoked normally. Without it, automatic restart can reconnect in a connection-only foreground service and reports GPS paused; open Bungee and resume GPS from the visible screen. A blocked foreground-service start is reported inside Bungee without posting a reboot reminder. No identity or GPS access is promised before first unlock. Physical GrapheneOS cold-boot/lock/Doze acceptance is still open; see [outstanding device tests](VALIDATION.md#uncompleted-device-and-deployment-checks).
 
 ## Command consent and storage failure
 
@@ -130,7 +130,9 @@ Household commands, including remote fresh-location requests, are off until sepa
 
 ## Cancellation and restart
 
-Stop sharing persists the independent local stop. The stopped screen says **Open local recovery to resume**: authenticate there, allow a manual restart, then explicitly start sharing. No server response can clear this stop. GPS/command withdrawal and local stop invalidate earlier capture/send stamps and cancel active reservations; bytes already sent may still reach home. A local-safety write failure keeps a process veto and surfaces Android force-stop guidance. Persistent storage failure still prevents guarantees after process death. GPS erasure uses a transactional server generation rather than a handset timestamp cutoff. See [the validation record](VALIDATION.md) for the precise limits and required physical tests.
+Only a locally approved foreground start records a [recoverable session](RECOVERY_CONTROLS.md#if-android-interrupts-sharing). Its marker lives in this Android user's local safety preferences and expires on reboot or version change. Android service restoration, the periodic job and reopening the app all check the marker. An Android-reported user stop clears it. A remote **Recover sharing** command requires a running main installation and current household command approval. It cannot create a session.
+
+**Stop sharing** saves the stop, clears the session and cancels scheduled retries. Authenticate on the phone to **Resume sharing**. No server response can clear this stop. GPS/command withdrawal and local stop invalidate earlier capture/send stamps and cancel active reservations; bytes already sent may still reach home. A local-safety write failure keeps a process veto and surfaces Android force-stop guidance. Persistent storage failure still prevents guarantees after process death. GPS erasure uses a transactional server generation rather than a handset timestamp cutoff. See [the validation record](VALIDATION.md) for the precise limits and required physical tests.
 
 ## Removal and ownership
 

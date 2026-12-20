@@ -72,10 +72,14 @@ object ManagementAgent {
             .put("unlock_monitoring", attempts != null).put("failed_unlocks", attempts?.coerceAtLeast(0) ?: 0)
             .put("last_failed_at", if (identity.allowCommands) signals.opt("last_failed_at") ?: JSONObject.NULL else JSONObject.NULL)
         if (identity.profileCompanion) return SharingHistory.addReport(context, profileStatus.put("profile_capabilities", JSONArray(TelemetryService.capabilities(context, identity))))
+        // Storage trouble must not block the sync that delivers commands. Missing counts are unknown.
+        val delivery = optionalGpsQueue {
+            DeviceStateMonitor.addDelivery(context, TelemetryService.addSharingStatus(context, identity.backlogReport().put("reported_at", System.currentTimeMillis()/1000)))
+        }
         return SharingHistory.addReport(context, JSONObject().put("app_signer_sha256", AppUpdates.installedSigner(context)).put("owner", role == ManagementRole.DEVICE_OWNER || role == ManagementRole.PROFILE_OWNER).put("consent", false)
             .put("foreground_user", profileStatus.opt("foreground_user"))
             .put("camera", cameraReport).put("connection_health", ConnectionHealth.report(context))
-            .put("delivery", DeviceStateMonitor.addDelivery(context, identity.backlogReport().put("reported_at", System.currentTimeMillis()/1000).put("gps_access", TelemetryService.status.value.gpsAccess)))
+            .put("delivery", delivery ?: JSONObject.NULL)
             .put("recovery_consent", identity.allowCommands && !LocalSafety.isStopped(context)).put("revision", state.optLong("revision", 0))
             .put("always_on", role == ManagementRole.DEVICE_OWNER && runCatching { dpm.getAlwaysOnVpnPackage(admin(context)) == context.packageName }.getOrDefault(false))
             .put("uninstall_blocked", role == ManagementRole.DEVICE_OWNER && runCatching { dpm.isUninstallBlocked(admin(context), context.packageName) }.getOrDefault(false))

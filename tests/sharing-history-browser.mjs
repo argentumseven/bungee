@@ -6,6 +6,62 @@ import { readFile } from "node:fs/promises";
 import { fixture } from "./support/server.mjs";
 import { phone } from "./support/phone.mjs";
 
+test("Recover sharing uses the main phone's last report and waits for an actual receipt", async t => {
+  const f = await fixture(t), main = await phone(f, { profiles: true, name: "Household phone" });
+  const sandbox = await phone(f, { primaryDeviceId: main.id, name: "Sandbox" });
+  const report = async (recovery_consent, gps_access) => {
+    const response = await main.request("/v1/sync", { report: {
+      recovery_consent, delivery: { gps_access, restart_allowed: false, reported_at: Math.floor(Date.now() / 1000) },
+    } });
+    assert.equal(response.status, 200);
+  };
+  await report(true, "provider_disabled");
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || "/usr/bin/chromium", headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
+  t.after(() => browser.close());
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1050 }, colorScheme: "dark" });
+  const [name, value] = f.cookie.split("=");
+  await context.addCookies([{ name, value, url: f.origin }]);
+  const page = await context.newPage();
+  const refresh = () => page.evaluate(() => window.dispatchEvent(new Event("bungee:refresh")));
+  await page.goto(f.origin);
+  await page.getByRole("button", { name: /^Devices/ }).click();
+  const button = page.getByRole("button", { name: "Recover sharing", exact: true });
+  const details = page.locator("#sharing-recovery-details");
+  await details.getByText(/Check Android Location/).waitFor();
+  assert.equal(await button.isDisabled(), true, "unsupported phone");
+  assert.equal((await main.request("/v1/telemetry", { battery: 55, charging: false, device_owner: false, capabilities: ["recover_sharing", "stop_all"] })).status, 200);
+  await report(false, "permission_denied");
+  await refresh();
+  await details.getByText(/Approve Household commands/).waitFor();
+  assert.equal(await button.isDisabled(), true);
+  await report(true, "start_restricted");
+  await refresh();
+  await details.getByText(/Android blocked GPS startup/).waitFor();
+  await details.getByText(/Resume after restart/).waitFor();
+  assert.equal(await button.isEnabled(), true);
+  await page.locator(".sharing-recovery").screenshot({ path: "work/recover-sharing-desktop.png" });
+  await report(true, "disabled");
+  await sandbox.request("/v1/commands", {});
+  f.sql("UPDATE devices SET last_contact=last_contact-3600,management_report_at=management_report_at-3600 WHERE id=?", [main.id]);
+  await refresh();
+  await details.getByText(/Main phone offline/).waitFor();
+  await details.getByText(/Automatic GPS sharing is off/).waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator(".sharing-recovery").screenshot({ path: "work/recover-sharing-mobile.png" });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await button.click();
+  await page.getByRole("status").filter({ hasText: "Sharing recovery queued" }).waitFor();
+  await details.getByText(/Request queued/).waitFor();
+  assert.equal(await button.isDisabled(), true);
+  assert.deepEqual(f.sql("SELECT device_id,kind,status FROM commands"), [[main.id, "recover_sharing", "pending"]]);
+  const [{ id }] = (await (await main.request("/v1/commands", {})).json()).commands;
+  const result = "Check-in accepted. Automatic GPS sharing is off.";
+  await main.request("/v1/ack", { id, status: "executed", result, attempted_at: Math.floor(Date.now() / 1000) });
+  await refresh();
+  await page.locator(".command-row").filter({ hasText: result }).waitFor();
+  assert.equal(await button.isEnabled(), true);
+});
+
 test("sharing timeline separates manual actions from crashes/errors and retains unknown stop times", async t => {
   const f = await fixture(t), p = await phone(f), now = Math.floor(Date.now() / 1000);
   const epoch = (await (await p.request("/v1/sync", { report: {} })).json()).sharing_epoch;
