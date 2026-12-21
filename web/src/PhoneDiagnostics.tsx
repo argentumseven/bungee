@@ -85,7 +85,7 @@ export function PhoneDiagnostics({ phone, installations, request, waiting, now, 
         const viewing = (selected ?? displayed?.device_id ?? data?.device_id) === p.id;
         return <li key={p.id} className={viewing ? "selected" : undefined}>
           <div>
-            <strong>{p.name}{multiple && p.id === phone.id && <small className="profile-role">Main</small>}</strong>
+            <strong>{p.name}{multiple && p.id === phone.id && p.name !== "Main" && <small className="profile-role">Main</small>}</strong>
             <small>{waitingHere ? waitingText(waitingHere, p.name) : readiness.ready && !timing.now ? `Not the active profile. Runs when ${p.name} is in front.` : readiness.detail}</small>
           </div>
           <div className="diagnostics-installation-actions">

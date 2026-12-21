@@ -141,7 +141,7 @@ export function PhoneHeader({ phone, children, networkLabel, now }: {
           : activeId || (profile.management?.foreground_user === false && current(profile, now, profile.management_report_at))
           ? "Background" : "Not active";
         return <li key={profile.id}>
-          <strong>{profileName(phone, profile.id)}{profile.id === phone.id && <small className="profile-role">Main</small>}
+          <strong>{profileName(phone, profile.id)}{profile.id === phone.id && phone.main_profile_name !== "Main" && <small className="profile-role">Main</small>}
             <small className="profile-checkin">{lastCheckIn(profile, now)} · <HealthLabel phone={profile} now={now} /></small></strong>
           <span className={state === "Active" ? "profile-active" : "profile-focus-state"}>{state}</span>
           <ConnectionBadge phone={{ ...profile, profiles: undefined }} now={now} />

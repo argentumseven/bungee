@@ -282,7 +282,7 @@ export function DeviceCare({
                       // A phone that checks in every 30 minutes is not stale after three.
                       const state = cameraProtection(p.management?.camera, p.management_report_at, now, Math.max(CAMERA_STALE_SECONDS, contactWindow(p)));
                       return <li key={p.id} className={state.tone}>
-                        <strong>{p.name}{installations.length > 1 && p.id === device.id && <small className="profile-role">Main</small>}</strong>
+                        <strong>{p.name}{installations.length > 1 && p.id === device.id && p.name !== "Main" && <small className="profile-role">Main</small>}</strong>
                         <span className="camera-state">{state.label}</span>
                         {state.detail && <small>{state.detail}</small>}
                       </li>;

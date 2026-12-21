@@ -2,6 +2,12 @@
 
 Versions come from [`release.json`](release.json). Published APK assets include `build.json` with the exact source commit, version code, SHA-256 and signing certificate. Update the server before the matching phone app.
 
+## 1.1.33 — Android code 49
+
+- **Pair a phone** asks for the device name and its standard 44-character WireGuard public key. To pair another Android user, choose **Add Android profile** on the saved phone. Its existing installation stays main. Existing pairings and profile names are preserved.
+- Android displays the public key derived from the stored private key. It flags mismatched invitations on scan or paste and identifies the first differing character. Dismissing the dialog clears old invitation text.
+- The dashboard checks the returned key and discards late responses to closed dialogs. QR codes use whole pixels and a wider white border. **Redraw QR code** changes the image locally and keeps the same invitation.
+
 ## 1.1.32 — Android code 48
 
 - **Profile pairing** identifies which phone, profile or unused invitation already holds a public key. You can explicitly replace an unused invitation or reconnect a saved profile. Existing pairings stay protected and saved history stays on its original record.

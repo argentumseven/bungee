@@ -151,11 +151,13 @@ Ordinary main-installation view before adding companions.
 
 ![One phone in the Bungee web manager](screenshots/profile-workflow-normal-phone.png)
 
-### Choose a main Android profile
+### Pair a phone
 
-Pairing dialog; names, public key and all invitations in these fixtures are disposable test data.
+The pairing dialog takes a name and a WireGuard public key. Both examples use the same disposable test key.
 
-![Choose a main Android profile in the Bungee web manager](screenshots/profile-workflow-choose-main.png)
+![Desktop pairing dialog](screenshots/profile-workflow-choose-main.png)
+
+![Mobile pairing dialog showing the entire key](screenshots/profile-workflow-pair-mobile.png)
 
 ### Pending companion
 
@@ -165,7 +167,7 @@ A disposable companion invitation waiting for enrollment.
 
 ### Profile pairing error
 
-The mobile dashboard identifies an unused invitation for the entered key and offers to replace it after confirmation. The public key comes from the test fixture.
+The mobile dashboard identifies an unused invitation for the public key and offers to replace it after confirmation. The key comes from the test fixture.
 
 ![Profile pairing error beside the key and stacked invitation buttons](screenshots/profile-workflow-key-conflict.png)
 

@@ -1,29 +1,33 @@
 # One phone, multiple Android profiles
 
-Bungee keeps one physical phone in the dashboard. Its chosen **main profile** supplies battery, network history and shared controls such as sound and flashlight. Optional companions provide recovery messages and locally armed camera protection inside their own Android user. Android gives GPS only to the Android user in the foreground, so from **1.1.26** the active profile's installation collects the phone's GPS and every profile adds to **one** GPS history (see [GPS while a profile is active](#gps-while-a-profile-is-active)). There is no second stream of battery or network telemetry.
+Bungee keeps one physical phone in the dashboard. Its first paired installation (the **main profile**) supplies battery, network history and shared controls such as sound and flashlight. Optional companions provide recovery messages and locally armed camera protection inside their own Android user. Android gives GPS only to the Android user in the foreground, so from **1.1.26** the active profile's installation collects the phone's GPS and every profile adds to **one** GPS history (see [GPS while a profile is active](#gps-while-a-profile-is-active)). There is no second stream of battery or network telemetry.
 
 A normal phone needs no profile setup. Unpaired companions do not appear in its navigation, phone count or connection status. Screenshots below come from the actual dashboard with fabricated example data; they do not show a live household or private pairing invitation.
 
-## Start with a normal phone
+## Pair the phone
 
-Leave **This phone uses multiple sandbox profiles** unchecked when pairing an ordinary phone. It gets a single phone view, without a profile submenu or empty companion cards. The header brings connection state, battery and dated phone status together.
+Open Bungee on the phone. In the dashboard, choose **Add a device**, enter a device name and paste the **WireGuard public key** shown by the app. **Copy public key** copies the complete key. If entering it by hand, preserve case, every `+` and `/`, and the final `=`. The counter shows the length. Only the phone can confirm the key matches its own.
+
+![Pair a phone with its name and public key](screenshots/profile-workflow-choose-main.png)
+
+Choose **Create invitation**. In the same Android installation, tap **Scan invitation**, review the sharing details and approve. If the QR is hard to scan, choose **Redraw QR code** or paste the private invitation text directly into Bungee. Redrawing keeps the same invitation and expiry. Keep invitations off shared clipboards, screenshots and chat.
+
+Phones with a single installation need no further setup.
 
 ![Normal phone with a green Connected badge and no companion navigation](screenshots/profile-workflow-normal-phone.png)
 
-## Choose the main installation
+## Enable additional Android profiles
 
-For a multi-user OS such as GrapheneOS, enable **This phone uses multiple sandbox profiles** while creating the phone invitation. Select the main Android user: Owner, Personal, or another name. Copy the public key from Bungee **inside that selected user**, then redeem the invitation there. The browser cannot inspect Android's list of users; the name identifies the installation whose key you supply.
+For a multi-user OS such as GrapheneOS, pair the installation that should handle phone-wide controls first. In **Pairing & history** or **Devices**, choose **Add Android profile** on that saved phone. The first time, choose **Enable Android profiles** and open the paired app so it can confirm its identity. The dashboard waits for that confirmation before issuing a companion invitation.
 
-![Optional pairing workflow asks which Android profile is main](screenshots/profile-workflow-choose-main.png)
-
-For a phone already paired normally, open **Pairing & history** and choose **Add Android profile** for that phone (the **Devices** phone overview has the same button). Under **Set up Android profiles**, select the Android user containing its existing installation, then choose **Use … as main**. Open the updated Bungee app in that user and connect. The dashboard waits for its profile identity confirmation before allowing a companion invitation. To make a different installation main, pair that installation as the phone first. Main authority is fixed after setup; connection timing cannot change it.
+The paired installation remains in charge of shared controls. Newly enabled phones label it **Main**. Existing profile names are preserved. The dashboard does not need to identify the Android user by name.
 
 Use Bungee **1.1.18 or newer** in every installation participating in this workflow. Upgrading an existing normal pairing does not require enabling profiles or resetting its saved history. Bungee 1.1.19 also handles upgrading the app before the server: it retries legacy compatibility after one minute, and selecting profile mode immediately requires the runtime protocol. Once runtime support is confirmed, that binding never falls back to the legacy protocol. Active-profile detection, targeted commands and diagnostics need **1.1.24 or newer** in each installation that should be targeted.
 
 ## Add a companion deliberately
 
-1. Install the same official APK inside the secondary Android user. Open Bungee there and copy **that installation's public key**.
-2. In **Pairing & history**, choose **Add Android profile** for the phone (once profile mode is on, **Manage Android profiles** opens the same list). Under **Pair another Android profile**, enter its Android profile name and public key, then choose **Create profile invitation**.
+1. Install the same official APK inside the secondary Android user. Open Bungee there and tap **Copy public key**.
+2. In **Pairing & history**, choose **Add Android profile** for the phone (once profile mode is on, **Manage Android profiles** opens the same list). Under **Pair another Android profile**, give the new profile a name and enter its WireGuard public key. Choose **Create profile invitation**.
 3. Scan or paste the invitation into Bungee in that user. Each invitation expires after ten minutes and is usable only with the approved public key.
 4. Start its connection and allow **precise location** when Android asks (choose **Allow all the time** in Android's permission settings so GPS continues after a restart). Approve profile recovery commands (messages, diagnostics and fresh GPS requests) locally. For theft photos, grant camera/notification permissions and removable device administration, arm protection there, and wait for Ready.
 
@@ -43,7 +47,7 @@ Each Android user has its own Bungee public key, even on one physical phone. The
 | An unused invitation reserves the key under the wrong phone or as a separate phone | Check the record named in the error. **Replace unused invitation** asks for confirmation, cancels that unused invitation and creates one under the selected phone. The original record keeps its history. If someone has already used the invitation, Bungee refuses to replace it. |
 | The right profile already has a pending or expired invitation | Choose **Reissue profile invitation** on that profile. Confirm the public key and create a fresh invitation. Only the newest QR code works. |
 | The same profile was paired before a local reset or reinstall | In **Pairing & history**, choose the phone, then **Manage Android profiles → Reconnect profile** on the saved profile. Use its current public key. Confirming replaces that profile’s connection and keeps its history. If you already created an extra invitation for this key, cancel the extra invitation first. |
-| The Android app says the invitation uses a different public key | Scan it inside the Android user that supplied the key. If the app’s key changed, create a fresh invitation with the current key. |
+| Android reports a different public key | Keep the current key. Check the indicated character and confirm the invitation belongs to the Android installation that supplied the key. Copy its public key into the dashboard, create an invitation and scan the latest QR in that installation. |
 
 ![An unused invitation conflict and the option to replace it on a narrow dashboard](screenshots/profile-workflow-key-conflict.png)
 
@@ -51,7 +55,7 @@ Each Android user has its own Bungee public key, even on one physical phone. The
 
 After pairing, **Devices → phone name** shows one phone overview. Its **Android profiles** list names the main profile and each paired companion with a connection badge and, on a multi-profile phone, whether that profile is **Active** or in the **Background**. **Active Android profile** names the profile the server currently judges to be in the foreground, or says **Switching profiles**. While no profile is confirmed in front, for example while the phone is out of contact, it names the profile that was **last active** and how long ago (from 1.1.28; earlier versions said **Focus unconfirmed**). **Check-ins** shows how often the phone checks in and when it last did, and each profile in the list shows its own last check-in. The phone count remains one.
 
-![One phone with Owner as Main and paired Sandbox and Work subprofiles](screenshots/profile-workflow-phone-overview.png)
+![One phone with its main installation and paired Sandbox and Work profiles](screenshots/profile-workflow-phone-overview.png)
 
 | Header state | Meaning |
 | --- | --- |

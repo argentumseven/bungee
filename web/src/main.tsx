@@ -10,6 +10,7 @@ import {
   ChevronRight,
   CircleHelp,
   Clipboard,
+  Clock3,
   Compass,
   Fingerprint,
   Heart,
@@ -23,6 +24,7 @@ import {
   Download,
   MessageSquare,
   Plus,
+  QrCode,
   Radio,
   RefreshCw,
   Settings,
@@ -32,7 +34,9 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import QRCode from "qrcode";
+import { PairingKeyField } from "./PairingKeyField";
+import { InvitationQr } from "./InvitationQr";
+import { invitationText, readPairingKey } from "./pairingKey";
 import { version as releaseVersion, android_version_code as releaseCode } from "../../release.json";
 import "./style.css";
 import { api, ApiError } from "./api";
@@ -48,7 +52,7 @@ import { DeviceCare } from "./DeviceCare";
 import { PhoneHeader, ProfileDot, ConnectionBadge, HealthLabel, focusLabel, phoneConnection, profileName, type PhoneProfiles, type ProfileAgent } from "./PhoneStatus";
 import { current } from "./freshness";
 import { heldLabel, heldToast, requestTiming } from "./profileQueue";
-import { MainProfileChoice, ProfileSetup } from "./ProfileSetup";
+import { ProfileSetup } from "./ProfileSetup";
 import { PairingError } from "./PairingError";
 import { AppearanceControl, useAppearance } from "./Appearance";
 import { RecoveryMessagePreview } from "./RecoveryMessagePreview";
@@ -151,7 +155,7 @@ function App() {
   const [profileChoice, setProfileChoice] = useState<{ phoneId: string; profileId: string }>();
   const [profileSetup, setProfileSetup] = useState<{ phoneId: string; invite: boolean; request: number }>();
   const [pairingError, setPairingError] = useState("");
-  const [multiProfile,setMultiProfile]=useState(false),[mainProfile,setMainProfile]=useState("Owner");
+  const invitationRequest = useRef(0);
   const [recordsDevice,setRecordsDevice]=useState("");
   const [pairingTarget,setPairingTarget]=useState<Device|null>(null);
   const [trackingTab,setTrackingTab]=useState("Current estimate");
@@ -163,7 +167,6 @@ function App() {
     [wgKey, setWgKey] = useState(""),
     [previousWgKey, setPreviousWgKey] = useState(""),
     [bundle, setBundle] = useState(""),
-    [qr, setQr] = useState<{ bundle: string; src: string } | null>(null),
     [message, setMessage] = useState(""),
     [lastRefresh, setLastRefresh] = useState<number | null>(null);
   // Phone report times are server times; compare them with the server's clock, not this browser's.
@@ -272,6 +275,8 @@ function App() {
   },[]);
   useEffect(() => {
     const expire = () => {
+      invitationRequest.current++;
+      setWgKey("");
       setAuth(false);
       setDevices([]);
       setCommands([]);
@@ -280,7 +285,7 @@ function App() {
       setProfileSetup(undefined);
       setPairingError("");
       setDiagnosticsRequest(undefined);
-      setSelected("");setMultiProfile(false);setMainProfile("Owner");
+      setSelected("");
       setPage("Overview");
       setTrackingTab("Current estimate");
       setModal(null);
@@ -311,18 +316,6 @@ function App() {
     const id = setTimeout(() => setToast(""), 6000);
     return () => clearTimeout(id);
   }, [toast]);
-  useEffect(() => {
-    let current = true;
-    setQr(null);
-    if (bundle)
-      QRCode.toDataURL(bundle, {
-        width: 320,
-        margin: 2,
-        errorCorrectionLevel: "M",
-      }).then(src => { if (current) setQr({ bundle, src }); })
-        .catch(() => { if (current) setError("Could not create the QR. Copy the enrollment text instead."); });
-    return () => { current = false; };
-  }, [bundle]);
   async function login(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy) return;
@@ -406,19 +399,35 @@ function App() {
       await load();
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
-  async function enroll(e: React.FormEvent) {
+  async function enroll(e: React.FormEvent, target?: Device) {
     e.preventDefault();
+    if (busy) return;
+    const parsed = readPairingKey(wgKey);
+    if ("error" in parsed) {
+      setPairingError(parsed.error);
+      return;
+    }
+    const request = ++invitationRequest.current;
     setPairingError("");
     setBusy(true);
     try {
-      const data = await api("/enrollments", {
+      const data = await api(target ? `/devices/${target.id}/reconnect` : "/enrollments", {
         method: "POST",
-        body: JSON.stringify({ name, wg_public_key: wgKey.trim(), ...(multiProfile?{main_profile_name:mainProfile}:{}) }),
+        body: JSON.stringify({
+          wg_public_key: parsed.key,
+          ...(!target && { name }),
+        }),
       });
-      setBundle(JSON.stringify(data));
+      if (request !== invitationRequest.current) return;
+      setBundle(invitationText(data, parsed.key));
+      if (target) {
+        setName(target.name);
+        setModal("enroll");
+        setToast("New invitation ready. The same device’s GPS and saved history were kept.");
+      }
       await load();
     } catch (e) {
-      setPairingError((e as Error).message);
+      if (request === invitationRequest.current) setPairingError((e as Error).message);
     } finally {
       setBusy(false);
     }
@@ -457,13 +466,13 @@ function App() {
     }
   }
   function close() {
+    invitationRequest.current++;
+    setWgKey("");
     setModal(null);
     setPairingError("");
     setClearTarget(null);
     setBundle("");
-    setQr(null);
     setPreviousWgKey("");
-    setMultiProfile(false);setMainProfile("Owner");
     setError("");
   }
   if (auth === null)
@@ -679,6 +688,7 @@ function App() {
                 onClick={() => {
                   setName("");
                   setWgKey("");
+                  setBundle("");
                   setPreviousWgKey("");
                   setModal("enroll");
                 }}
@@ -774,7 +784,7 @@ function App() {
                       <select id="command-profile" value={selectedProfileId ?? "active"} onChange={e => setProfileChoice(e.target.value === "active" ? undefined : { phoneId: device.id, profileId: e.target.value })}>
                         <option value="active">Automatic · active profile</option>
                         {selectedProfileId && !manualProfile && <option value={selectedProfileId} disabled>Selected profile disconnected</option>}
-                        {profiles.filter(p => p.enrolled).map(p => <option key={p.id} value={p.id}>{profileName(device, p.id)}{p.id === device.id ? " · Main" : ""}</option>)}
+                        {profiles.filter(p => p.enrolled).map(p => <option key={p.id} value={p.id}>{profileName(device, p.id)}{p.id === device.id && device.main_profile_name !== "Main" ? " · Main" : ""}</option>)}
                       </select>
                       <p className={waits ? "command-waits" : undefined}>{selectedProfileId && !manualProfile ? focusHelp : automaticLegacy ? focusHelp : timing?.detail} Location requests use the active profile when it shares GPS; other shared controls use the main installation.</p>
                     </div>}
@@ -1097,7 +1107,7 @@ function App() {
       {modal && (
         <div className="modal-backdrop" onClick={close}>
           <section
-            className={modal === "message" ? "modal message-modal" : "modal"}
+            className={modal === "message" ? "modal message-modal" : modal === "enroll" || modal === "reconnect" ? "modal pairing-modal" : "modal"}
             role="dialog"
             aria-modal="true"
             aria-labelledby="modal-title"
@@ -1110,78 +1120,53 @@ function App() {
             >
               <X size={20} />
             </button>
-            <span className="icon-tile">
-              <ShieldCheck size={25} />
-            </span>
-            <h2 id="modal-title">
-              {modal === "enroll"
-                ? "Pair a phone"
-                : modal === "message"
+            {modal === "enroll" || modal === "reconnect" ? (
+              <header className="pairing-header">
+                <span className="icon-tile">{bundle ? <QrCode size={23} /> : <Smartphone size={23} />}</span>
+                <h2 id="modal-title">{bundle ? "Scan your invitation" : modal === "reconnect" ? "Reconnect phone" : "Pair a phone"}</h2>
+              </header>
+            ) : <>
+              <span className="icon-tile"><ShieldCheck size={25} /></span>
+              <h2 id="modal-title">
+                {modal === "message"
                   ? "Leave a recovery message"
                   : modal === "clear_location"
                     ? "Erase this saved history?"
                     : modal === "disconnect" ? "Disconnect this phone?"
                     : modal === "revoke"
                       ? "Revoke access and erase saved data?"
-                      : modal === "erase_archive" ? "Delete this phone record and history?" : modal === "reconnect" ? "Reconnect this phone · keep history" : modal === "purge_binding" ? "Remove this inactive pairing?" : "Pairing instructions"}
-            </h2>
+                      : modal === "erase_archive" ? "Delete this phone record and history?" : modal === "purge_binding" ? "Remove this inactive pairing?" : "Pairing instructions"}
+              </h2>
+            </>}
             {modal === "enroll" && !bundle && (
               <form onSubmit={enroll} onChange={() => setPairingError("")}>
-                <p>
-                  Open Bungee on the phone and copy its WireGuard public key.
-                  The private key never leaves the phone.
-                  If Bungee was reinstalled or new phone keys were generated, copy the new key now; the previous key will not work.
-                </p>
-                <label htmlFor="device-name">Device name</label>
-                <input
-                  id="device-name"
-                  autoFocus
-                  required
-                  maxLength={60}
-                  placeholder="e.g. Rowan’s Pixel"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                />
-                <label className="pair-profile-toggle"><input type="checkbox" checked={multiProfile} onChange={e=>setMultiProfile(e.target.checked)}/>This phone uses multiple sandbox profiles</label>
-                {multiProfile&&<div className="pair-main-choice"><MainProfileChoice value={mainProfile} onChange={setMainProfile}/><p>Open Bungee inside {mainProfile||"the selected Android profile"} and copy its public key below. This installation supplies phone-wide status. Pair companions separately after the main profile connects.</p></div>}
-                <label htmlFor="wg-key">Phone’s WireGuard public key</label>
-                <textarea
-                  id="wg-key"
-                  required
-                  placeholder="Paste the public key shown on the phone"
-                  value={wgKey}
-                  onChange={(e) => setWgKey(e.target.value)}
-                />
-                {previousWgKey && <p className="fine">
-                  Only reuse the previous key if it still matches the key shown on this phone. Reinstalling Bungee changes it.
-                  <button type="button" className="text-button" onClick={() => { setWgKey(previousWgKey); setPairingError(""); }}>Use previous phone key</button>
-                </p>}
-                <p className="fine">
-                  The phone user must approve sharing. Reissuing an invitation for
-                  an unpaired phone invalidates its earlier invitation and tunnel secret.
-                </p>
+                <fieldset disabled={busy} className="pairing-fields">
+                  <div>
+                    <label htmlFor="device-name">Device name</label>
+                    <input id="device-name" autoFocus required maxLength={60} placeholder="e.g. Avery’s Pixel"
+                      value={name} onChange={e => setName(e.target.value)} />
+                  </div>
+                  <PairingKeyField id="wg-key" label="WireGuard public key" value={wgKey} disabled={busy} onChange={setWgKey} />
+                  {previousWgKey && <div className="previous-key">
+                    Only reuse the previous key if it still matches the one on the phone.
+                    <button type="button" className="text-button" onClick={() => { setWgKey(previousWgKey); setPairingError(""); }}>Use previous phone key</button>
+                  </div>}
+                </fieldset>
+                {devices.some(d => !d.enrolled && !d.revoked && d.wg_public_key && d.wg_public_key === wgKey.trim()) &&
+                  <p className="pairing-reissue">Creating a new invitation invalidates the previous invitation and tunnel secret for this key.</p>}
                 {pairingError && <PairingError message={pairingError} />}
-                <button className="primary full" disabled={busy}>
-                  <Plus size={17} />
-                  Create one-time enrollment
-                </button>
+                <footer className="pairing-footer">
+                  <span><Clock3 size={15} />Expires in 10 minutes</span>
+                  <button className="primary" disabled={busy}>Create invitation <ArrowRight size={17} /></button>
+                </footer>
               </form>
             )}
             {modal === "enroll" && bundle && (
               <>
                 <p>
-                  Scan this with Bungee on the phone, review the sharing
-                  consent and choose Agree &amp; pair. This invitation expires in 10 minutes. It
-                  contains a long-lived preshared key. Use a trusted local
-                  administrator connection and keep the QR private.
+                  On <strong>{name}</strong>, open Bungee and tap <strong>Scan invitation</strong>. Review what you’ll share before you approve. This invitation expires in 10 minutes.
                 </p>
-                {qr && qr.bundle === bundle && (
-                  <img
-                    className="qr"
-                    src={qr.src}
-                    alt="One-time Bungee enrollment QR code"
-                  />
-                )}
+                <InvitationQr text={bundle} alt="One-time Bungee enrollment QR code" />
                 <button
                   className="primary full"
                   onClick={async () => {
@@ -1198,10 +1183,10 @@ function App() {
                   }}
                 >
                   <Clipboard size={17} />
-                  Copy enrollment
+                  Copy invitation
                 </button>
                 <details>
-                  <summary>Use enrollment text instead</summary>
+                  <summary>Show invitation text</summary>
                   <textarea
                     readOnly
                     aria-label="Enrollment bundle"
@@ -1209,21 +1194,19 @@ function App() {
                   />
                 </details>
                 <p className="fine">
-                  WireGuard peers refresh within five seconds. Keep this page
-                  private.
+                  Keep the QR code and text private. Both contain a long-lived WireGuard preshared key.
                 </p>
               </>
             )}
             {modal==="erase_archive"&&registrationTarget&&<><p>Permanently delete this phone record and all saved GPS, IP history, photos and check-ins for <strong>{registrationTarget.name}</strong>? This does not change the phone and cannot be undone from the manager.</p><button className="primary danger full" disabled={busy} onClick={async()=>{setBusy(true);setError("");try{await api(`/devices/${registrationTarget.id}/archive`,{method:"DELETE"});setModal(null);setRegistrationTarget(null);setRecordsDevice("");await load();setToast("Saved archive erased.")}catch(e){setError((e as Error).message)}finally{setBusy(false)}}}>Delete phone record & history</button></>}
-            {modal==="reconnect"&&registrationTarget&&<form onSubmit={async e=>{
-              e.preventDefault();setBusy(true);setPairingError("");
-              try{const result=await api(`/devices/${registrationTarget.id}/reconnect`,{method:"POST",body:JSON.stringify({wg_public_key:wgKey.trim()})});setBundle(JSON.stringify(result));setName(registrationTarget.name);setModal("enroll");await load();setToast("New invitation ready. The same device’s GPS and saved history were kept.");}catch(e){setPairingError((e as Error).message);}finally{setBusy(false);}
-            }}>
-              <p>Use this after reinstalling or replacing Bungee on <strong>{registrationTarget.name}</strong>. Copy the current public key shown by the phone. The old connection is disabled, and a fresh invitation reconnects to this same saved device with its history intact.</p>
-              <label htmlFor="replacement-key">Current phone WireGuard public key</label>
-              <input id="replacement-key" required value={wgKey} onChange={e=>{setWgKey(e.target.value);setPairingError("");}}/>
+            {modal==="reconnect"&&registrationTarget&&<form onSubmit={e => enroll(e, registrationTarget)}>
+              <p>Use the current public key from <strong>{registrationTarget.name}</strong>. Creating a new invitation disables the old connection immediately and keeps the saved history.</p>
+              <PairingKeyField id="replacement-key" label="WireGuard public key" value={wgKey} disabled={busy} onChange={value => {setWgKey(value);setPairingError("");}} />
               {pairingError && <PairingError message={pairingError} />}
-              <button className="primary full" disabled={busy}>Create replacement invitation · keep history</button>
+              <footer className="pairing-footer">
+                <button type="button" className="secondary" disabled={busy} onClick={close}>Cancel</button>
+                <button className="primary" disabled={busy}>Create replacement invitation</button>
+              </footer>
             </form>}
             {modal === "message" && (
               <form
@@ -1316,11 +1299,10 @@ function App() {
                   endpoint.
                 </p>
                 <p>
-                  2. Install the Android app. Tap its public key to copy it.
+                  2. Open Bungee on Android and tap “Copy public key.”
                 </p>
                 <p>
-                  3. Choose “Add a device,” then scan the invitation on the
-                  phone.
+                  3. Choose “Add a device,” enter a name and paste the public key. Create an invitation and scan it on the phone.
                 </p>
                 <p>
                   4. Approve location permissions. Start sharing from the phone.
@@ -1332,7 +1314,7 @@ function App() {
                 </div>
               </>
             )}
-            {["clear_location","purge_binding","erase_archive","reconnect"].includes(modal)&&<button className="secondary record-cancel" disabled={busy} onClick={close}>Cancel</button>}
+            {["clear_location","purge_binding","erase_archive"].includes(modal)&&<button className="secondary record-cancel" disabled={busy} onClick={close}>Cancel</button>}
             {error && (
               <div className="error" role="alert">
                 {error}

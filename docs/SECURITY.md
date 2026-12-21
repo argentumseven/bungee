@@ -67,6 +67,8 @@ The CA private key stays host-only; Rust receives only a read-only leaf certific
 
 ## Enrollment protocol
 
+Android derives the displayed public key from the stored WireGuard private key. The dashboard accepts a standard 32-byte WireGuard public key in padded Base64 and checks that the invitation contains exactly that key before displaying it. Android compares the invitation against its own key on scan or paste and again before connecting. A valid Base64 string alone does not establish which phone supplied the key.
+
 1. The phone generates a WireGuard key pair. The private key is encrypted with AES-GCM using an Android Keystore key. A fresh storage key is explicitly 256-bit. A separate P-256 signing key stays in Android Keystore and is non-exportable through the app’s API.
 2. The user transfers the phone’s **public** WireGuard key to the authenticated dashboard. The server creates a /32 peer and a random 256-bit, ten-minute invitation. Only the invitation’s SHA-256 hash is stored. Independently, the server generates a unique 256-bit WireGuard preshared key from the OS CSPRNG. This long-lived secret is stored privately in SQLite and the mode-0600 peer file.
 3. The dashboard displays a QR bundle containing the server’s WireGuard public key, endpoint, allowed /32, phone address/public key, device ID, invitation, and per-device preshared key (version 2). The phone validates the allowed route, API address, public-key match, and numeric-IP endpoint and explicitly chosen port (51820 is rejected). Missing PSKs or old bundle versions are rejected. It cannot accept a default route or a DNS override through this format.

@@ -22,9 +22,11 @@ import javax.crypto.spec.GCMParameterSpec
 class Identity(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = context.getSharedPreferences("identity", Context.MODE_PRIVATE)
-    private val generation = prefs.getString("identity_generation", null)
+    private val generation: String?
+    val wgPublic: String
     private val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     init { synchronized(identityInitialization) {
+        generation = prefs.getString("identity_generation", null)
         val bound = prefs.getBoolean("enrolled", false) || prefs.contains("bundle")
         if (!keys.containsAlias("bungee-signing")) {
             check(!bound) { "Existing signing key is unavailable; use local recovery" }
@@ -44,11 +46,12 @@ class Identity(context: Context) {
             check(!bound) { "Existing WireGuard key is unavailable; use local recovery" }
             val pair = KeyPair()
             check(prefs.edit().putString("wg_private", encrypted(pair.privateKey.toBase64())).putString("wg_public", pair.publicKey.toBase64()).commit()) { "Could not persist the WireGuard key pair" }
-        } else {
-            val derived = KeyPair(Key.fromBase64(wgPrivate)).publicKey.toBase64()
-            if (prefs.getString("wg_public", null) != derived)
-                check(prefs.edit().putString("wg_public", derived).commit()) { "Could not repair the public key from its existing private key" }
         }
+        // Read back even a newly encrypted key before displaying it. The screen,
+        // invitation check and enrollment proof must all use this same value.
+        wgPublic = KeyPair(Key.fromBase64(wgPrivate)).publicKey.toBase64()
+        if (prefs.getString("wg_public", null) != wgPublic)
+            check(prefs.edit().putString("wg_public", wgPublic).commit()) { "Could not repair the public key from its existing private key" }
         synchronized(PhotoOutbox.lock) {
             if (prefs.contains("state_armed_photos")) {
                 PendingPhotos.adoptLegacy(state("armed_photos"))
@@ -58,7 +61,6 @@ class Identity(context: Context) {
     } }
     private fun currentIdentity() = generation == prefs.getString("identity_generation", null)
     fun requestsAllowed() = currentIdentity() && !LocalSafety.isStopped(appContext) && !ManagementAgent.blocksPersonalOperation(appContext)
-    val wgPublic: String get() = prefs.getString("wg_public", "")!!
     val wgPrivate: String get() = secret("wg_private")!!
     val publicKey: String get() = encode(keys.getCertificate("bungee-signing").publicKey.encoded)
     val profileCompanion: Boolean get() = bundle?.let { ProfileCompanionPolicy.isCompanion(JSONObject(it)) } ?: false

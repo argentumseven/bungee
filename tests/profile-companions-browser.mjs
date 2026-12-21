@@ -6,12 +6,98 @@ import {chromium} from 'playwright-core';
 import {fixture} from './support/server.mjs';
 import {phone} from './support/phone.mjs';
 
+// Disposable WireGuard public key with both a plus sign and a slash.
+const exampleKey = '+hcjrGk5ZzSuVpJLBkGlHVXVU8s9/wvrurVmfyzMXEQ=';
+
+test('pair and reconnect keep the exact WireGuard key, and late or mismatched responses stay hidden', async t => {
+  const f = await fixture(t);
+  const main = await phone(f, { name: 'Saved Pixel' });
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || '/usr/bin/chromium', args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  t.after(() => browser.close());
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const [name, value] = f.cookie.split('=');
+  await context.addCookies([{ name, value, url: f.origin }]);
+  const page = await context.newPage();
+  const dialog = page.getByRole('dialog');
+  const click = label => page.getByRole('button', { name: label, exact: true }).click();
+  const open = async key => {
+    await click('Add a device');
+    await dialog.getByLabel('Device name', { exact: true }).fill('New phone');
+    await dialog.getByLabel('WireGuard public key').fill(key);
+  };
+  const submit = () => click('Create invitation');
+  const checkInvitation = async expected => {
+    const img = dialog.getByRole('img', { name: 'One-time Bungee enrollment QR code' });
+    await img.waitFor();
+    const size = await img.evaluate(async el => {
+      await el.decode();
+      return [el.naturalWidth, el.naturalHeight, el.width];
+    });
+    assert.equal(size[0], size[1]);
+    assert.equal(size[0], size[2]);
+    assert.equal((size[0] / 3 - 8 - 21) % 4, 0, 'square modules and a four-module margin');
+    const bundle = JSON.parse(await dialog.getByLabel('Enrollment bundle').inputValue());
+    assert.equal(bundle.wireguard.client_public_key, expected);
+    const original = await img.getAttribute('src');
+    await click('Redraw QR code');
+    await page.waitForFunction(src => document.querySelector('.qr')?.src !== src, original);
+    await img.evaluate(el => el.decode());
+    assert.notEqual(await img.getAttribute('src'), original);
+    assert.deepEqual(JSON.parse(await dialog.getByLabel('Enrollment bundle').inputValue()), bundle);
+    return bundle;
+  };
+  await page.goto(f.origin);
+  const url = '**/api/enrollments';
+  const other = randomBytes(32).toString('base64');
+  await page.route(url, route => route.fulfill({ json: { wireguard: { client_public_key: other } } }), { times: 1 });
+  await open(exampleKey);
+  await submit();
+  await dialog.getByRole('alert').filter({ hasText: 'different public key' }).waitFor();
+  assert.equal(await dialog.locator('img, [aria-label="Enrollment bundle"]').count(), 0);
+
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  await page.route(url, async route => {
+    await pending;
+    await route.fulfill({ json: { wireguard: { client_public_key: exampleKey } } });
+  }, { times: 1 });
+  await Promise.all([page.waitForRequest(url), submit()]);
+  assert.equal(await dialog.getByLabel('WireGuard public key').isDisabled(), true);
+  await click('Close dialog');
+  await click('Add a device');
+  release();
+  await dialog.locator('button.primary:enabled').waitFor();
+  assert.equal(await dialog.getByLabel('WireGuard public key').inputValue(), '');
+  assert.equal(await dialog.locator('img, [aria-label="Enrollment bundle"]').count(), 0);
+  await click('Close dialog');
+
+  await open(exampleKey);
+  const [request] = await Promise.all([page.waitForRequest(url), submit()]);
+  assert.deepEqual(request.postDataJSON(), {name: 'New phone', wg_public_key: exampleKey});
+  await checkInvitation(exampleKey);
+  await click('Close dialog');
+  await click('Pairing & history');
+  await page.locator('#records-phone').selectOption(main.id);
+  await click('Reconnect · keep history');
+  const replacement = dialog.getByLabel('WireGuard public key');
+  const reconnect = () => click('Create replacement invitation');
+  const replacementKey = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=';
+  await replacement.fill(replacementKey.slice(0, 43));
+  await reconnect();
+  await dialog.getByRole('alert').filter({ hasText: 'valid WireGuard public key' }).waitFor();
+  assert.equal((await main.request('/v1/commands', {})).status, 200, 'a malformed key cannot disconnect a phone');
+  await replacement.fill(replacementKey);
+  await reconnect();
+  const bundle = await checkInvitation(replacementKey);
+  assert.equal(bundle.device_id, main.id);
+});
+
 test('pairing conflicts stay visible, explain the right key and offer only safe corrections', async t => {
   const f = await fixture(t);
   const main = await phone(f, { profiles: true, name: 'Avery’s Pixel' });
   const active = await phone(f, { primaryDeviceId: main.id, name: 'Personal' });
   const other = await phone(f, { profiles: true, name: 'Other phone' });
-  const reserved = randomBytes(32).toString('base64');
+  const reserved = exampleKey;
   const old = await (await f.admin('/api/enrollments', 'POST', { name: 'Work phone', wg_public_key: reserved })).json();
   const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || '/usr/bin/chromium', args: ['--no-sandbox', '--disable-dev-shm-usage'] });
   t.after(() => browser.close());
@@ -36,9 +122,9 @@ test('pairing conflicts stay visible, explain the right key and offer only safe 
   await button(page, 'Add a device').click();
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel('Device name', { exact: true }).fill('Work');
-  await dialog.getByLabel('This phone uses multiple sandbox profiles').check();
-  await dialog.getByLabel('Phone’s WireGuard public key').fill(active.bundle.wireguard.client_public_key);
-  await button(dialog, 'Create one-time enrollment').click();
+  assert.equal(await dialog.locator('select,input[type=checkbox]').count(), 0);
+  await dialog.getByLabel('WireGuard public key').fill(active.bundle.wireguard.client_public_key);
+  await button(dialog, 'Create invitation').click();
   const modalAlert = await visibleError(dialog, /Pairing & history/);
   await Promise.all([page.waitForResponse(r => r.url().endsWith('/api/devices')), page.evaluate(() => window.dispatchEvent(new Event('bungee:refresh')))]);
   assert.equal(await modalAlert.isVisible(), true);
@@ -47,9 +133,10 @@ test('pairing conflicts stay visible, explain the right key and offer only safe 
   await button(page, 'Pairing & history').click();
   await button(page.getByRole('region', { name: 'Pairing and history for Avery’s Pixel' }), 'Add Android profile').click();
   const setup = page.getByRole('region', { name: 'Android profiles' });
-  const key = setup.getByLabel('Public key from that profile’s Bungee app');
+  const key = setup.getByLabel('WireGuard public key');
   const create = button(setup, 'Create profile invitation');
   const close = button(setup, 'Close invitation setup');
+  assert.equal(await button(setup, 'Add Android profile').count(), 0, 'no duplicate add button while editing');
   const aligned = async (primary, stacked) => {
     const a = await primary.boundingBox(), b = await close.boundingBox();
     assert.equal(a.width, b.width);
@@ -68,11 +155,20 @@ test('pairing conflicts stay visible, explain the right key and offer only safe 
   assert.equal(await setup.getByRole('alert').count(), 0);
   await create.click();
   await visibleError(setup, /valid WireGuard public key/);
+  let requests = 0;
+  page.on('request', request => { if (request.url().endsWith('/api/enrollments')) requests++; });
+  await key.fill(exampleKey.replace('/', '_'));
+  await create.click();
+  await visibleError(setup, /valid WireGuard public key/);
+  assert.equal(requests, 0);
   await key.fill(other.bundle.wireguard.client_public_key);
   await create.click();
   const foreign = await visibleError(setup, /paired with Other phone/);
   assert.equal(await foreign.getByRole('button').count(), 0);
-  await key.fill(reserved);
+  await key.fill('');
+  await key.pressSequentially(exampleKey);
+  assert.equal(await key.inputValue(), exampleKey);
+  await setup.getByText('44 / 44').waitFor();
   await create.click();
   const unused = await visibleError(setup, /unused invitation for “Work phone”/);
   await aligned(create, true);
@@ -90,6 +186,10 @@ test('pairing conflicts stay visible, explain the right key and offer only safe 
   assert.equal(corrected.wireguard.client_public_key, reserved);
   assert.notEqual(corrected.device_id, old.device_id);
   await setup.getByRole('img', { name: 'Private pairing invitation for Work' }).waitFor();
+  const beforeRedraw = requests;
+  await button(setup, 'Redraw QR code').click();
+  assert.equal(requests, beforeRedraw);
+  assert.deepEqual(JSON.parse(await invitation.inputValue()), corrected);
   await key.fill(active.bundle.wireguard.client_public_key);
   assert.equal(await invitation.count(), 0);
   assert.equal(await setup.getByRole('img', { name: /Private pairing invitation/ }).count(), 0);
@@ -139,23 +239,37 @@ test('one phone view supports profile pairing, verified focus, diagnostics, manu
  await page.goto(f.origin);await openPhone();await page.getByRole('region',{name:'Overall phone status'}).waitFor();
  assert.equal(await page.locator('.nav-profiles').count(),0);assert.equal(await page.getByRole('navigation',{name:'Phone profiles'}).count(),0);
  await shot('normal-phone');
- // The optional workflow asks which installation is main before a phone is paired.
+ // Pairing a phone needs just its name and the exact WireGuard key.
  await page.getByRole('button',{name:'Add a device',exact:true}).click();
- await page.getByLabel('Device name',{exact:true}).fill('Example multi-profile phone');
- await page.getByLabel('This phone uses multiple sandbox profiles').check();
- await page.getByLabel('Main Android profile',{exact:true}).selectOption('Personal');
- await page.getByLabel('Phone’s WireGuard public key').fill(randomBytes(32).toString('base64'));
- await shot('choose-main',page.getByRole('dialog'));
+ const dialog=page.getByRole('dialog');
+ assert.equal(await dialog.getByRole('textbox').count(),2);
+ assert.equal(await dialog.locator('select,input[type=checkbox]').count(),0);
+ await page.getByLabel('Device name',{exact:true}).fill('Rowan’s Pixel');
+ const field=dialog.getByLabel('WireGuard public key');
+ await field.pressSequentially(exampleKey);
+ await field.blur();
+ const fits = el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight;
+ assert.equal(await field.inputValue(),exampleKey);
+ assert.ok(await field.evaluate(fits));
+ await shot('choose-main',dialog);
+ await page.setViewportSize({width:390,height:844});
+ assert.ok(await field.evaluate(fits));
+ assert.ok(await dialog.evaluate(fits));
+ await shot('pair-mobile',dialog);
+ await page.setViewportSize({width:1440,height:1080});
  await page.getByRole('button',{name:'Close dialog',exact:true}).click();
- // Existing normal phones can select their already-paired installation as main.
+ // The saved installation stays main without asking which Android user owns it.
  await page.getByRole('button',{name:'Add Android profile',exact:true}).click();
- await page.getByLabel('Main Android profile',{exact:true}).selectOption('Owner');
- await page.getByRole('button',{name:'Use Owner as main',exact:true}).click();
- await page.getByRole('status').filter({hasText:'Open Bungee in Owner'}).waitFor();
- const confirmed=await (await main.request('/v1/sync',{report:{profile_fingerprint:main.fingerprint,recovery_consent:true,foreground_user:false,camera:camera('Ready in Owner')}})).json();main.bundle.profile=confirmed.profile;
+ const optIn=page.getByRole('region',{name:'Android profile setup'});
+ assert.equal(await optIn.locator('select,input').count(),0);
+ await optIn.getByRole('button',{name:'Enable Android profiles',exact:true}).click();
+ await page.getByRole('status').filter({hasText:'Open the paired Bungee app'}).waitFor();
+ const confirmed=await (await main.request('/v1/sync',{report:{profile_fingerprint:main.fingerprint,recovery_consent:true,foreground_user:false,camera:camera()}})).json();main.bundle.profile=confirmed.profile;
+ assert.equal(confirmed.profile.role,'main');
+ assert.equal(confirmed.profile.primary_device_id,main.id);
  await refresh();
  const setup=page.getByRole('region',{name:'Android profiles'});
- await setup.getByLabel('Profile name',{exact:true}).fill('Sandbox');await setup.getByLabel('Public key from that profile’s Bungee app').fill(randomBytes(32).toString('base64'));
+ await setup.getByLabel('Profile name',{exact:true}).fill('Sandbox');await setup.getByLabel('WireGuard public key').fill(exampleKey);
  await setup.getByRole('button',{name:'Create profile invitation',exact:true}).click();await setup.getByLabel('Invitation text').waitFor();
  const bundle=JSON.parse(await setup.getByLabel('Invitation text').inputValue());
  assert.equal(bundle.profile.primary_device_id,main.id);
@@ -175,6 +289,7 @@ test('one phone view supports profile pairing, verified focus, diagnostics, manu
  await refresh();await openPhone();
  const overview=page.getByRole('region',{name:'Overall phone status'});
  const statusList=overview.getByRole('list',{name:'Android profile status'});
+ assert.equal(await statusList.locator('.profile-role').count(),0,'the Main label already identifies the primary installation');
  await statusList.getByRole('listitem').filter({hasText:'Sandbox'}).getByText('Active',{exact:true}).waitFor();
  assert.equal(await statusList.getByRole('button').count(),0);
  assert.equal(await statusList.locator('.profile-dot').count(),3);
@@ -268,7 +383,7 @@ test('one phone view supports profile pairing, verified focus, diagnostics, manu
 
  f.sql('UPDATE devices SET last_contact=?,last_seen=? WHERE id=?',[now-5400,now-5400,main.id]);
  await refresh();
- await statusList.getByRole('listitem').filter({hasText:'Owner'}).getByText('No recent contact',{exact:true}).waitFor();
+ await statusList.getByRole('listitem').filter({hasText:'Main'}).getByText('No recent contact',{exact:true}).waitFor();
  assert.equal(await overview.locator('.phone-hero-heading').getByText('Connected',{exact:true}).count(),1);
  await shot('limited-connection');
  assert.equal((await sandbox.acquire({instance:'8c87740d-4bfc-4c38-96d0-55b53356c7a4',secret:randomBytes(32).toString('base64url')})).status,423);

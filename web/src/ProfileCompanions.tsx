@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { Plus } from "lucide-react";
-import QRCode from "qrcode";
+import { PairingKeyField } from "./PairingKeyField";
+import { InvitationQr } from "./InvitationQr";
+import { invitationText, readPairingKey } from "./pairingKey";
 import { api, ApiError } from "./api";
 import { PairingError } from "./PairingError";
 import { ConnectionBadge, type PhoneProfiles, type ProfileAgent } from "./PhoneStatus";
@@ -57,16 +59,15 @@ export function ProfileCompanions({ phone, phones, invite }: {
   const [name, setName] = useState("");
   const [key, setKey] = useState("");
   const [invitation, setInvitation] = useState("");
-  const [qr, setQr] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<Problem>();
   const [notice, setNotice] = useState("");
   const atLimit = profiles.filter(p => !p.revoked).length >= 8;
-  const reissue = !reconnect && phone.profile_invitations?.some(p => p.wg_public_key === key.trim());
+  const parsed = readPairingKey(key);
+  const reissue = !reconnect && "key" in parsed && phone.profile_invitations?.some(p => p.wg_public_key === parsed.key);
 
   function clearResult() {
     setInvitation("");
-    setQr("");
     setProblem(undefined);
     setNotice("");
   }
@@ -82,6 +83,11 @@ export function ProfileCompanions({ phone, phones, invite }: {
   }
 
   async function createInvitation(unused?: Problem["unused"]) {
+    if (busy) return;
+    if ("error" in parsed) {
+      setProblem({ message: parsed.error });
+      return;
+    }
     if (unused && !window.confirm(`Cancel the unused invitation for ${unused.label} and create one for ${name} on ${deviceName}? The old QR code will stop working. Saved history stays on its original record.`)) return;
     if (reconnect && !window.confirm(`Reconnect ${reconnect.name} on ${deviceName}? This disables any current connection immediately and keeps its saved history.`)) return;
     setBusy(true);
@@ -90,22 +96,17 @@ export function ProfileCompanions({ phone, phones, invite }: {
       const result = await api(reconnect ? `/devices/${reconnect.id}/reconnect` : "/enrollments", {
         method: "POST",
         body: JSON.stringify({
-          wg_public_key: key.trim(),
+          wg_public_key: parsed.key,
           ...(!reconnect && { name: name.trim(), primary_device_id: deviceId, cancel_invitation_id: unused?.id }),
         }),
       });
-      const text = JSON.stringify(result);
+      const text = invitationText(result, parsed.key);
       window.dispatchEvent(new Event("bungee:refresh"));
-      try {
-        setQr(await QRCode.toDataURL(text, { width: 320, margin: 2 }));
-        requestAnimationFrame(() => document.getElementById("profile-result")?.scrollIntoView({ block: "nearest" }));
-      } catch {
-        setProblem({ message: "The invitation is ready. Copy the invitation text below because the QR code could not be drawn." });
-      }
       setInvitation(text);
+      requestAnimationFrame(() => document.getElementById("profile-result")?.scrollIntoView({ block: "start" }));
     } catch (e) {
       const conflict = !unused && e instanceof ApiError && [400, 409].includes(e.status)
-        ? keyConflict(phones, deviceId, key.trim(), reconnect?.id) : undefined;
+        ? keyConflict(phones, deviceId, parsed.key, reconnect?.id) : undefined;
       setProblem(conflict ?? { message: (e as Error).message });
       window.dispatchEvent(new Event("bungee:refresh"));
     } finally { setBusy(false); }
@@ -139,19 +140,22 @@ export function ProfileCompanions({ phone, phones, invite }: {
   return <section className="panel care-card profile-companions" aria-label="Android profiles">
     <div className="panel-heading">
       <h2>Android profiles</h2>
-      <button type="button" className="secondary" disabled={atLimit || busy} onClick={() => showForm()}><Plus size={15} /> Add Android profile</button>
+      {!formOpen && <button type="button" className="secondary" disabled={atLimit || busy} onClick={() => showForm()}><Plus size={15} /> Add Android profile</button>}
     </div>
     {atLimit && <p className="fine">This phone has eight linked or invited profiles.</p>}
     {!formOpen && problem && <PairingError message={problem.message} />}
     {notice && <p className="notice" role="status">{notice}</p>}
     {formOpen && <div className="profile-setup">
-      <h3>{reconnect ? `Reconnect ${reconnect.name}` : "Pair another Android profile"}</h3>
-      <p className="fine">Each Android profile on {deviceName} has its own key. Open Bungee in the profile you’re {reconnect ? "reconnecting" : "adding"}, copy its WireGuard public key and scan the invitation there.</p>
+      <div className="profile-intro">
+        <h3>{reconnect ? `Reconnect ${reconnect.name}` : "Pair another Android profile"}</h3>
+        <p className="fine">On {deviceName}, open Bungee in the profile you’re {reconnect ? "reconnecting" : "adding"}. Copy its public key and scan the invitation there.</p>
+      </div>
       <form onSubmit={e => { e.preventDefault(); void createInvitation(); }}>
-        <label htmlFor="profile-name">Profile name</label>
-        <input id="profile-name" value={name} maxLength={60} required disabled={busy || !!reconnect} placeholder="Sandbox" onChange={e => { clearResult(); setName(e.target.value); }} />
-        <label htmlFor="profile-key">Public key from that profile’s Bungee app</label>
-        <input id="profile-key" value={key} required disabled={busy} autoComplete="off" spellCheck={false} onChange={e => { clearResult(); setKey(e.target.value); }} />
+        <div>
+          <label htmlFor="profile-name">Profile name</label>
+          <input id="profile-name" value={name} maxLength={60} required disabled={busy || !!reconnect} placeholder="Work" onChange={e => { clearResult(); setName(e.target.value); }} />
+        </div>
+        <PairingKeyField id="profile-key" label="WireGuard public key" value={key} disabled={busy} onChange={value => { clearResult(); setKey(value); }} />
         {reissue && !invitation && !problem && <p className="fine">A new invitation for this key will invalidate the previous QR code and invitation text.</p>}
         {problem && <PairingError message={problem.message}>
           {problem.unused && <button type="button" onClick={() => void createInvitation(problem.unused)}>Replace unused invitation</button>}
@@ -166,7 +170,7 @@ export function ProfileCompanions({ phone, phones, invite }: {
       </form>
       {invitation && <div className="profile-invitation">
         <p id="profile-result" className="notice" role="status">Profile invitation ready for {name} on {deviceName}. Scan it in that profile within ten minutes.</p>
-        {qr && <img src={qr} alt={`Private pairing invitation for ${name}`} width={320} height={320} />}
+        <InvitationQr text={invitation} alt={`Private pairing invitation for ${name}`} />
         <label htmlFor="profile-invitation">Invitation text</label>
         <textarea id="profile-invitation" readOnly value={invitation} rows={4} />
         <button type="button" className="secondary" onClick={clearResult}>Hide invitation</button>

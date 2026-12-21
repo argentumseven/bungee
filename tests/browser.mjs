@@ -210,10 +210,10 @@ test("dashboard browser: sign in, enrollment, navigation, and mobile layout", as
       .getByLabel("Device name", { exact: true })
       .fill("Avery's Pixel");
     await page
-      .getByLabel("Phone’s WireGuard public key", { exact: true })
+      .getByLabel("WireGuard public key", { exact: true })
       .fill(randomBytes(32).toString("base64"));
     await page
-      .getByRole("button", { name: "Create one-time enrollment" })
+      .getByRole("button", { name: "Create invitation" })
       .click();
     await page
       .getByRole("img", { name: "One-time Bungee enrollment QR code" })
@@ -713,8 +713,8 @@ test("dashboard browser: sign in, enrollment, navigation, and mobile layout", as
     await page.getByRole("button",{name:"Pairing & history",exact:true}).click();
     const deviceRow=page.locator(".record-card").filter({hasText:"Expired invitation fixture"});
     await deviceRow.getByRole("button",{name:"Reissue invitation"}).click();
-    assert.equal(await page.getByLabel("Phone’s WireGuard public key",{exact:true}).inputValue(),key);
-    await page.getByRole("button",{name:"Create one-time enrollment"}).click();
+    assert.equal(await page.getByLabel("WireGuard public key",{exact:true}).inputValue(),key);
+    await page.getByRole("button",{name:"Create invitation"}).click();
     await page.getByRole("img",{name:"One-time Bungee enrollment QR code"}).waitFor();
     const next=JSON.parse(await page.getByRole("textbox",{name:"Enrollment bundle",includeHidden:true}).inputValue());
     assert.equal(next.device_id,original.device_id);assert.notEqual(next.token,original.token);
@@ -735,12 +735,12 @@ test("dashboard browser: sign in, enrollment, navigation, and mobile layout", as
     await page.getByRole("dialog").getByRole("button",{name:"Remove inactive pairing",exact:true}).click();
     await page.getByRole("dialog").waitFor({state:"hidden"});
     await page.getByRole("button",{name:"Create another invitation",exact:true}).click();
-    assert.equal(await page.getByLabel("Phone’s WireGuard public key",{exact:true}).inputValue(), "");
+    assert.equal(await page.getByLabel("WireGuard public key",{exact:true}).inputValue(), "");
     await page.getByRole("button",{name:"Use previous phone key",exact:true}).click();
-    assert.equal(await page.getByLabel("Phone’s WireGuard public key",{exact:true}).inputValue(),key);
+    assert.equal(await page.getByLabel("WireGuard public key",{exact:true}).inputValue(),key);
     const currentPhoneKey = randomBytes(32).toString("base64");
-    await page.getByLabel("Phone’s WireGuard public key",{exact:true}).fill(currentPhoneKey);
-    await page.getByRole("button",{name:"Create one-time enrollment"}).click();
+    await page.getByLabel("WireGuard public key",{exact:true}).fill(currentPhoneKey);
+    await page.getByRole("button",{name:"Create invitation"}).click();
     await page.getByRole("img",{name:"One-time Bungee enrollment QR code"}).waitFor();
     const next = JSON.parse(await page.getByRole("textbox",{name:"Enrollment bundle",includeHidden:true}).inputValue());
     assert.equal(next.wireguard.client_public_key,currentPhoneKey);

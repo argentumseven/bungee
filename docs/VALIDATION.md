@@ -2,6 +2,20 @@
 
 The maintainer reports successful real-device operation. This record primarily covers automated checks and their limits; device/build-specific physical test results have not yet been recorded here, and an independent security audit is not documented. The [device procedure](RECOVERY_CONTROLS.md#physical-device-checks) covers camera/boot acceptance; [SAFETY.md](SAFETY.md) covers local recovery and removal.
 
+## 1.1.33 WireGuard pairing and QR rendering
+
+The automated tests did not reproduce the reported Android key mismatch. No physical phone was available. A local test generated 4,096 pairs with the app’s WireGuard library. Every public key matched after private key serialization and reload, and agreed with JDK X25519. This exercises the library on a JVM. It does not exercise Android Keystore or a phone camera.
+
+The browser replay typed 82 generated keys covering every possible position of `/` and `+` through the profile form. The submitted and returned keys matched in every case. With 1.1.32, ZXing could not decode five of the 82 original PNGs. Re-rendering those payloads with whole pixels and a four-module margin made all 82 readable. In the updated dashboard all 82 fresh PNGs decoded normally. One of 82 initial screen captures and three of 82 redrawn captures required ZXing’s pure-barcode mode. Every decoded invitation matched the original text exactly. An unreadable QR image and an invitation for a different key are separate failures.
+
+| Local check | Result |
+| --- | --- |
+| Android | 196 JVM tests passed. Debug and unsigned release builds passed for 1.1.33, code 49. Permissions matched 1.1.32. Lint reported zero errors, 54 warnings and one hint. |
+| Server and dashboard | Production dashboard build, locked server build, formatting, Clippy, 26 Rust tests, 43 helper tests, 159 API tests and dashboard TLS checks passed. |
+| Browser and host | 48 Chromium checks and 139 host tests passed. Two Firefox sign-in checks skipped because Firefox was unavailable. Four host checks skipped for local tool or mount requirements. |
+
+For a physical check, use a spare unpaired Android installation. Copy its WireGuard public key into the form and compare all 44 characters. Test **Redraw QR code** and pasted text with a disposable invitation. Check that a different Android installation flags the mismatch before saving or connecting. Scan the correct invitation and confirm pairing. Leave working pairings in place.
+
 ## 1.1.32 profile pairing
 
 The dashboard tests use a temporary server and signed simulated phones. Chromium checked visibility and focus inside the short pairing dialog and at a 390 × 380 mobile viewport. The tests measure both invitation buttons, check that editing hides the old QR code and verify that the user can cancel a correction, replace an unused invitation or reconnect an existing profile. Server tests exercise stale confirmations, redemption before confirmation, rollback after a storage failure and separation of saved history.

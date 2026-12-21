@@ -34,7 +34,7 @@ Use a minimal patched VPS with trusted hypervisor/provider, SSH keys, a restrict
 
 ## Pairing and upgrade
 
-1. The phone generates its own WireGuard key pair and non-exportable Android Keystore P-256 signing key. Copy its public WireGuard key into Add a device in the trusted dashboard.
+1. The phone generates its own WireGuard key pair and non-exportable Android Keystore P-256 signing key. In **Add a device** on the trusted dashboard, enter a name and [paste the phone’s WireGuard public key](PROFILE-COMPANIONS.md#pair-the-phone).
 2. The server generates a unique OS-random **256-bit preshared key** and a separate random one-use ten-minute invitation. It approves the peer and assigns its private /32 address.
 3. The version-2 QR contains the endpoint, public keys, phone address, fixed API route, device ID, invitation and long-lived preshared secret. Transfer it directly from the trusted display to the phone. Keep it out of cloud clipboards, photos, messages and logs.
 4. The phone verifies its public-key match, mandatory PSK, exact /32 route and numeric custom-port endpoint, starts its app-contained userspace transport without taking the Android VPN slot, and establishes WireGuard with the PSK.

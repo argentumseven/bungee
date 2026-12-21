@@ -30,7 +30,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -275,17 +277,27 @@ class MainActivity : FragmentActivity() {
             if (!enrolled) {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(20.dp)) {
                     Column(Modifier.padding(22.dp)) {
-                        Icon(Icons.Outlined.Key, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(27.dp))
-                        Text("Phone public key", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 16.dp))
-                        Text("Each Android profile has its own key. Choose “Add a device” for a new phone or “Add Android profile” for an existing phone. Copy this public key and scan the invitation here. Private keys stay in this installation.", fontSize = 12.sp, lineHeight = 20.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 9.dp, bottom = 17.dp))
-                        Text(identity.wgPublic, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(10.dp)).clickable {
-                            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Bungee WireGuard public key", identity.wgPublic))
+                        val publicKey = identity.wgPublic
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.Key, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(21.dp))
+                            Text("WireGuard public key", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 9.dp))
+                        }
+                        Text("Enter this key in the dashboard, then scan the invitation here.", fontSize = 13.sp, lineHeight = 20.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 9.dp, bottom = 14.dp))
+                        Text(publicKey,
+                            style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
+                            fontFamily = FontFamily.Monospace, fontSize = 16.sp, lineHeight = 24.sp, letterSpacing = 0.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp)).padding(13.dp))
+                        OutlinedButton(onClick = {
+                            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Bungee WireGuard public key", publicKey))
                             android.widget.Toast.makeText(this@MainActivity, "Public key copied", android.widget.Toast.LENGTH_SHORT).show()
-                        }.padding(13.dp))
-                        Button(onClick = { scan.launch(ScanOptions().setPrompt("Scan your Bungee enrollment invitation").setBeepEnabled(false).setOrientationLocked(false)) }, modifier = Modifier.fillMaxWidth().padding(top = 18.dp), shape = RoundedCornerShape(11.dp), enabled = !busy) {
+                        }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp), shape = RoundedCornerShape(11.dp)) {
+                            Icon(Icons.Outlined.ContentCopy, null, Modifier.size(18.dp)); Text("  Copy public key", Modifier.padding(6.dp))
+                        }
+                        Button(onClick = { scan.launch(ScanOptions().setPrompt("Scan your Bungee enrollment invitation").setBeepEnabled(false).setOrientationLocked(false)) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), shape = RoundedCornerShape(11.dp), enabled = !busy) {
                             Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(18.dp)); Text("  Scan invitation", Modifier.padding(6.dp))
                         }
-                        TextButton(onClick = { error = null; showPairing = true }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Paste enrollment text instead", fontSize = 11.sp) }
+                        TextButton(onClick = { error = null; pairingText = ""; showPairing = true }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Paste enrollment text instead", fontSize = 11.sp) }
                         if (runCatching { identity.bundle != null }.getOrDefault(false)) TextButton(onClick = { identity.bundle?.let { pairingText = it; showPairing = true; pair(it) } }, enabled = !busy, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Retry saved pairing & start sharing", fontSize = 11.sp) }
                     }
                 }
@@ -609,12 +621,18 @@ class MainActivity : FragmentActivity() {
                 TextButton(onClick = { showBackgroundGuide = false }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) { Text("Cancel") }
             }
         }, confirmButton = {})
+        val mismatch = remember(showPairing, pairingText) {
+            if (showPairing && pairingText.length in 1..8192) {
+                runCatching { JSONObject(pairingText).optJSONObject("wireguard") }.getOrNull()
+                    ?.let { ProfileCompanionPolicy.keyMismatch(it, identity.wgPublic) }
+            } else null
+        }
         if (showPairing) AlertDialog(
-            onDismissRequest = { if (!busy) { error = null; showPairing = false } },
+            onDismissRequest = { if (!busy) { error = null; pairingText = ""; showPairing = false } },
             title = { Text("Pair with your server") },
             text = {
                 Column {
-                    error?.let {
+                    (mismatch ?: error)?.let {
                         Text(it, color = MaterialTheme.colorScheme.error, fontSize = 14.sp, lineHeight = 20.sp,
                             modifier = Modifier.padding(bottom = 12.dp).semantics { liveRegion = LiveRegionMode.Assertive })
                     }
@@ -629,9 +647,9 @@ class MainActivity : FragmentActivity() {
             },
             confirmButton = {
                 val focus = LocalFocusManager.current
-                TextButton(onClick = { focus.clearFocus(); pair(pairingText) }, enabled = !busy) { Text("Pair & start sharing") }
+                TextButton(onClick = { focus.clearFocus(); pair(pairingText) }, enabled = !busy && mismatch == null) { Text("Pair & start sharing") }
             },
-            dismissButton = { TextButton(onClick = { error = null; showPairing = false }, enabled = !busy) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { error = null; pairingText = ""; showPairing = false }, enabled = !busy) { Text("Cancel") } }
         )
 
     }

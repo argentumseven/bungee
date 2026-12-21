@@ -8,10 +8,18 @@ import org.json.JSONObject
  */
 object ProfileCompanionPolicy {
     val commands = setOf("message", "clear_message", "stop_all", "take_picture", "diagnostics", "locate", "best_guess")
-    fun requireMatchingKey(wireguard: JSONObject, publicKey: String) {
-        require(publicKey.isNotBlank() && wireguard.optString("client_public_key") == publicKey) {
-            "This invitation uses a different public key. Copy the key from Bungee in this Android profile, create a new invitation and scan it here."
+    fun keyMismatch(wireguard: JSONObject, publicKey: String): String? {
+        val invitationKey = wireguard.optString("client_public_key")
+        if (publicKey.isNotBlank() && invitationKey == publicKey) return null
+        if (invitationKey.length == 44 && publicKey.length == 44 && invitationKey != publicKey) {
+            val first = publicKey.indices.first { publicKey[it] != invitationKey[it] }
+            return "The invitation’s WireGuard key differs at character ${first + 1}. Copy this Android profile’s public key and create a new invitation. Keep your current key."
         }
+        return "This invitation uses a different public key. Create a new invitation using the WireGuard public key from this Android profile."
+    }
+
+    fun requireMatchingKey(wireguard: JSONObject, publicKey: String) {
+        keyMismatch(wireguard, publicKey)?.let { throw IllegalArgumentException(it) }
     }
 
     fun isCompanion(bundle: JSONObject): Boolean {
