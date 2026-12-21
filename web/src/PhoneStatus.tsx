@@ -16,6 +16,7 @@ type ProfileManagement = {
 export type ProfileAgent = {
   id: string;
   name: string;
+  wg_public_key?: string | null;
   enrolled: boolean;
   revoked: boolean;
   capabilities: string[];
@@ -33,7 +34,7 @@ export type ProfileAgent = {
 } & Freshness & HealthInstallation;
 
 export type PhoneProfiles = HealthInstallation & Pick<ProfileAgent, "id" | "name" | "last_seen" | "last_contact" | "management" | "management_report_at" | "duplicate_blocked_at" | "contact_window_s" | "check_interval_s">
-  & Partial<Pick<ProfileAgent, "enrolled" | "revoked">> & {
+  & Partial<Pick<ProfileAgent, "enrolled" | "revoked" | "wg_public_key">> & {
   profiles_enabled?: boolean;
   main_profile_name?: string | null;
   profile_identity_confirmed?: boolean;

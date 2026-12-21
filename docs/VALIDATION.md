@@ -2,6 +2,18 @@
 
 The maintainer reports successful real-device operation. This record primarily covers automated checks and their limits; device/build-specific physical test results have not yet been recorded here, and an independent security audit is not documented. The [device procedure](RECOVERY_CONTROLS.md#physical-device-checks) covers camera/boot acceptance; [SAFETY.md](SAFETY.md) covers local recovery and removal.
 
+## 1.1.32 profile pairing
+
+The dashboard tests use a temporary server and signed simulated phones. Chromium checked visibility and focus inside the short pairing dialog and at a 390 × 380 mobile viewport. The tests measure both invitation buttons, check that editing hides the old QR code and verify that the user can cancel a correction, replace an unused invitation or reconnect an existing profile. Server tests exercise stale confirmations, redemption before confirmation, rollback after a storage failure and separation of saved history.
+
+| Local check | Result |
+| --- | --- |
+| Android | 193 unit tests passed. Debug and unsigned release builds passed for 1.1.32, code 48. Permissions match 1.1.31. Lint reported zero errors, 55 warnings and one hint. |
+| Server and dashboard | The production dashboard build, locked server build, formatting, Clippy, 26 Rust tests, 39 helper tests, 159 API tests and dashboard TLS checks passed. |
+| Browser and host | 47 Chromium checks passed. Two Firefox sign-in checks skipped because Firefox could not be downloaded. 139 host tests passed and four skipped. |
+
+Physical Android verification remains open. In two Android users on the same phone, check that a QR code for the other installation shows the key mismatch without scrolling and that the intended installation can still redeem it.
+
 ## 1.1.31 sharing watchdog and diagnostics
 
 The simulated seven-day check exercises the scheduling logic at 15, 60, 300 and 1,800 second command intervals. It observed zero watchdog interventions during healthy operation. It also checks that steady-state progress checkpoints are spaced at least 15 minutes apart. Separate tests cover suspended clocks, an overdue wait, stalled work, cancellation during a local stop, replacement ordering, the authentication cooldown, restricted GPS, journal upgrades and reloading saved diagnostic state.

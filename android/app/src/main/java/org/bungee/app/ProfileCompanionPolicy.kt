@@ -8,6 +8,12 @@ import org.json.JSONObject
  */
 object ProfileCompanionPolicy {
     val commands = setOf("message", "clear_message", "stop_all", "take_picture", "diagnostics", "locate", "best_guess")
+    fun requireMatchingKey(wireguard: JSONObject, publicKey: String) {
+        require(publicKey.isNotBlank() && wireguard.optString("client_public_key") == publicKey) {
+            "This invitation uses a different public key. Copy the key from Bungee in this Android profile, create a new invitation and scan it here."
+        }
+    }
+
     fun isCompanion(bundle: JSONObject): Boolean {
         if (bundle.isNull("profile")) return false
         val profile = bundle.getJSONObject("profile")

@@ -25,7 +25,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,7 +55,6 @@ class MainActivity : FragmentActivity() {
     private var updateBusy by mutableStateOf(false)
     private var enrolled by mutableStateOf(false)
     private var locallyStopped by mutableStateOf(false)
-    private var pendingBundle: String? = null
     private val pairingOwner = Any()
     private var pairingText by mutableStateOf("")
     private var showPairing by mutableStateOf(false)
@@ -78,7 +81,7 @@ class MainActivity : FragmentActivity() {
             .onFailure { SharingHistory.record(this, SharingReason.START_RESTRICTED); error = "Android did not allow sharing to start. Keep Bungee open and try again." }
         if ((!identity.profileCompanion || identity.allowLocate) && !TelemetryService.hasLocation(this)) error = if (identity.profileCompanion) "GPS permission was not granted in this profile. While it is the active profile, the phone’s location cannot be collected." else "GPS permission was not granted. The connection and approved recovery controls can still work."
     }
-    private val scan = registerForActivityResult(ScanContract()) { result -> result.contents?.let { pairingText = it; showPairing = true } }
+    private val scan = registerForActivityResult(ScanContract()) { result -> result.contents?.let { error = null; pairingText = it; showPairing = true } }
     override fun onCreate(savedInstanceState: Bundle?) {
         AppearancePreference.applyTo(this)
         appearance = AppearancePreference.read(this)
@@ -179,13 +182,13 @@ class MainActivity : FragmentActivity() {
             val bundle = JSONObject(text)
             require(bundle.getLong("expires") > 0) { "Invalid invitation expiry" }
             // The server enforces first-use expiry; an already-bound key may confirm a lost reply.
-            require(bundle.getJSONObject("wireguard").getString("client_public_key") == identity.wgPublic) { "Invitation belongs to another phone" }
-            pendingBundle = text
-            finishPairing()
+            ProfileCompanionPolicy.requireMatchingKey(bundle.getJSONObject("wireguard"), identity.wgPublic)
+            finishPairing(text)
+        } catch (_: org.json.JSONException) {
+            error = "Invalid invitation. Scan the QR code again or paste the full invitation text."
         } catch (e: Exception) { error = e.message ?: "Invalid enrollment" }
     }
-    private fun finishPairing() {
-        val text = pendingBundle ?: return
+    private fun finishPairing(text: String) {
         busy = true; error = null
         scope.launch {
             try {
@@ -196,13 +199,23 @@ class MainActivity : FragmentActivity() {
                     var success = false
                     for (attempt in 1..3) {
                         try { HomeApi(identity).enroll(TelemetryService.capabilities(this@MainActivity, identity)); success = true; break }
-                        catch (e: Exception) { if (attempt == 3) throw e; delay(3000) }
+                        catch (e: Exception) {
+                            if (e is CancellationException || e is IllegalArgumentException || attempt == 3) throw e
+                            delay(3000)
+                        }
                     }
                     check(success)
                 }
-                enrolled = true; showPairing = false; pairingText = ""; pendingBundle = null
+                enrolled = true; showPairing = false; pairingText = ""
                 startSharing()
-            } catch (e: Exception) { error = "Pairing failed: ${e.message}. Check the gateway address and UDP port." }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                error = when (e) {
+                    is org.json.JSONException -> "Invalid invitation or server response. Check the invitation and server version."
+                    is HomeApiException, is IllegalArgumentException, is IllegalStateException -> e.message ?: "Pairing failed. Check the invitation and try again."
+                    else -> "Pairing failed. Check the gateway address and UDP port, then try again."
+                }
+            }
             finally {
                 withContext(NonCancellable + Dispatchers.IO) { runCatching { HomeTunnel.disconnectOwned(pairingOwner) } }
                 busy = false
@@ -264,7 +277,7 @@ class MainActivity : FragmentActivity() {
                     Column(Modifier.padding(22.dp)) {
                         Icon(Icons.Outlined.Key, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(27.dp))
                         Text("Phone public key", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 16.dp))
-                        Text("Copy this public key into “Add a device”, or into your phone’s Profiles section when pairing another Android user. Private keys stay in this installation.", fontSize = 12.sp, lineHeight = 20.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 9.dp, bottom = 17.dp))
+                        Text("Each Android profile has its own key. Choose “Add a device” for a new phone or “Add Android profile” for an existing phone. Copy this public key and scan the invitation here. Private keys stay in this installation.", fontSize = 12.sp, lineHeight = 20.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 9.dp, bottom = 17.dp))
                         Text(identity.wgPublic, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(10.dp)).clickable {
                             getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Bungee WireGuard public key", identity.wgPublic))
                             android.widget.Toast.makeText(this@MainActivity, "Public key copied", android.widget.Toast.LENGTH_SHORT).show()
@@ -272,8 +285,8 @@ class MainActivity : FragmentActivity() {
                         Button(onClick = { scan.launch(ScanOptions().setPrompt("Scan your Bungee enrollment invitation").setBeepEnabled(false).setOrientationLocked(false)) }, modifier = Modifier.fillMaxWidth().padding(top = 18.dp), shape = RoundedCornerShape(11.dp), enabled = !busy) {
                             Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(18.dp)); Text("  Scan invitation", Modifier.padding(6.dp))
                         }
-                        TextButton(onClick = { showPairing = true }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Paste enrollment text instead", fontSize = 11.sp) }
-                        if (runCatching { identity.bundle != null }.getOrDefault(false)) TextButton(onClick = { pendingBundle = identity.bundle; finishPairing() }, enabled = !busy, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Retry saved pairing & start sharing", fontSize = 11.sp) }
+                        TextButton(onClick = { error = null; showPairing = true }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Paste enrollment text instead", fontSize = 11.sp) }
+                        if (runCatching { identity.bundle != null }.getOrDefault(false)) TextButton(onClick = { identity.bundle?.let { pairingText = it; showPairing = true; pair(it) } }, enabled = !busy, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Retry saved pairing & start sharing", fontSize = 11.sp) }
                     }
                 }
             } else {
@@ -596,11 +609,30 @@ class MainActivity : FragmentActivity() {
                 TextButton(onClick = { showBackgroundGuide = false }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) { Text("Cancel") }
             }
         }, confirmButton = {})
-        if (showPairing) AlertDialog(onDismissRequest = { if (!busy) showPairing = false }, title = { Text("Pair with your server") }, text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) { Text(if (runCatching { ProfileCompanionPolicy.isCompanion(JSONObject(pairingText)) }.getOrDefault(false)) "This invitation links this Android profile to an existing phone. The main installation supplies phone status, battery and network history. Android gives GPS only to the active profile, so while this profile is in use it adds its GPS fixes to the phone’s one location history. This companion also receives profile recovery messages and can upload locally approved theft photos. Camera protection and messages need separate approval here, after this user’s first unlock." else "Pairing connects this phone to the selected server. When sharing is active, location and battery reports go to that server. GPS history stays there until erased or the device is revoked. Up to 10,080 unsent GPS fixes are encrypted on this phone. Recovery commands stay off until you approve them separately.", fontSize = 12.sp, lineHeight = 20.sp)
-                Text("If sharing is interrupted, Bungee tries to reconnect until you stop it. Reconnecting after reboot needs separate approval.", fontSize = 12.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 8.dp))
-                OutlinedTextField(value = pairingText, onValueChange = { pairingText = it }, label = { Text("Enrollment invitation") }, modifier = Modifier.fillMaxWidth().padding(top = 16.dp), minLines = 4); error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 11.sp) } }
-        }, confirmButton = { TextButton(onClick = { pair(pairingText) }, enabled = !busy) { Text("Pair & start sharing") } }, dismissButton = { TextButton(onClick = { showPairing = false }, enabled = !busy) { Text("Cancel") } })
+        if (showPairing) AlertDialog(
+            onDismissRequest = { if (!busy) { error = null; showPairing = false } },
+            title = { Text("Pair with your server") },
+            text = {
+                Column {
+                    error?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, fontSize = 14.sp, lineHeight = 20.sp,
+                            modifier = Modifier.padding(bottom = 12.dp).semantics { liveRegion = LiveRegionMode.Assertive })
+                    }
+                    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                        Text(if (runCatching { ProfileCompanionPolicy.isCompanion(JSONObject(pairingText)) }.getOrDefault(false)) "This invitation links this Android profile to an existing phone. The main installation supplies phone status, battery and network history. Android gives GPS only to the active profile, so while this profile is in use it adds its GPS fixes to the phone’s one location history. This companion also receives profile recovery messages and can upload locally approved theft photos. Camera protection and messages need separate approval here, after this user’s first unlock." else "Pairing connects this phone to the selected server. When sharing is active, location and battery reports go to that server. GPS history stays there until erased or the device is revoked. Up to 10,080 unsent GPS fixes are encrypted on this phone. Recovery commands stay off until you approve them separately.", fontSize = 12.sp, lineHeight = 20.sp)
+                        Text("If sharing is interrupted, Bungee tries to reconnect until you stop it. Reconnecting after reboot needs separate approval.", fontSize = 12.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 8.dp))
+                        OutlinedTextField(value = pairingText, onValueChange = { pairingText = it; error = null },
+                            label = { Text("Enrollment invitation") }, enabled = !busy,
+                            modifier = Modifier.fillMaxWidth().padding(top = 16.dp), minLines = 4, maxLines = 6)
+                    }
+                }
+            },
+            confirmButton = {
+                val focus = LocalFocusManager.current
+                TextButton(onClick = { focus.clearFocus(); pair(pairingText) }, enabled = !busy) { Text("Pair & start sharing") }
+            },
+            dismissButton = { TextButton(onClick = { error = null; showPairing = false }, enabled = !busy) { Text("Cancel") } }
+        )
 
     }
     /** One control for every interval. A profile chosen here replaces the household setting on this

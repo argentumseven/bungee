@@ -2,6 +2,12 @@
 
 Versions come from [`release.json`](release.json). Published APK assets include `build.json` with the exact source commit, version code, SHA-256 and signing certificate. Update the server before the matching phone app.
 
+## 1.1.32 — Android code 48
+
+- **Profile pairing** identifies which phone, profile or unused invitation already holds a public key. You can explicitly replace an unused invitation or reconnect a saved profile. Existing pairings stay protected and saved history stays on its original record.
+- Pairing errors come into view beside the public key. The invitation buttons have equal dimensions and stack on narrow screens. Editing the form hides any previous invitation.
+- Android keeps errors visible above the invitation text and explains how to correct a mismatched key or a duplicate profile. See [pairing help](docs/PROFILE-COMPANIONS.md#resolve-a-pairing-conflict).
+
 ## 1.1.31 — Android code 47
 
 Update the server first and then each phone profile. Open Bungee and start sharing if recovery after an update was off.

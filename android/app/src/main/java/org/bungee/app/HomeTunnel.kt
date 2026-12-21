@@ -18,7 +18,7 @@ object HomeTunnel {
         require(bundle.getInt("version") == 2) { "Re-pair using a version 2 invitation with a preshared key" }
         require(bundle.getString("api_url") == "http://10.77.0.1:8081") { "Unexpected device API address" }
         val wg = bundle.getJSONObject("wireguard")
-        require(wg.getString("client_public_key") == identity.wgPublic) { "This invitation belongs to another phone" }
+        ProfileCompanionPolicy.requireMatchingKey(wg, identity.wgPublic)
         require(wg.getString("allowed_ip") == "10.77.0.1/32") { "Only the home telemetry route is allowed" }
         require(wg.getString("address").matches(Regex("10\\.77\\.0\\.([2-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-4])/32"))) { "Invalid phone tunnel address" }
         val endpoint = wg.getString("endpoint")

@@ -19,6 +19,9 @@ pub struct Enrollment {
     primary_device_id: Option<String>,
     #[serde(default)]
     main_profile_name: Option<String>,
+    // The administrator explicitly chose to cancel an unused invitation on a different record.
+    #[serde(default)]
+    cancel_invitation_id: Option<String>,
 }
 
 fn wg_key(key: &str) -> bool {
@@ -225,6 +228,7 @@ pub async fn reconnect(
             wg_public_key: input.wg_public_key,
             primary_device_id: None, // Reconnect preserves the stored relationship.
             main_profile_name: None,
+            cancel_invitation_id: None,
         },
         Some(&id),
         prepare_peers,
@@ -416,6 +420,32 @@ fn issue_for(
           "wireguard":{"endpoint":endpoint,"server_public_key":key.trim(),"client_public_key":input.wg_public_key,"preshared_key":psk,"address":format!("{address}/32"),"allowed_ip":"10.77.0.1/32"},"api_url":"http://10.77.0.1:8081"}),
         ));
     }
+    if let Some(old) = input.cancel_invitation_id.as_deref() {
+        // Check again inside the issuing transaction. The invitation might have been
+        // redeemed, disconnected or replaced since the dashboard showed the conflict.
+        let unused: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM devices
+             WHERE id=?1 AND wg_key=?2 AND public_key IS NULL AND revoked=0
+               AND binding_released=0 AND primary_device_id IS NOT ?3)",
+            params![old, input.wg_public_key, primary_device_id],
+            |r| r.get(0),
+        )?;
+        if primary_device_id.is_none() || !unused {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "The unused invitation no longer matches. Check Pairing & history and try again.",
+            ));
+        }
+        // A reconnect invitation can have saved history. Leave it on its original
+        // record and issue a fresh identity, even when the key is the same.
+        retire_one_binding(&tx, old)?;
+        store::audit(
+            &tx,
+            "device.disconnected",
+            Some(old),
+            "Unused invitation canceled to pair an Android profile. Saved history retained.",
+        )?;
+    }
     let existing: Option<(String, String, bool, Option<String>)> = tx
         .query_row(
             "SELECT id,address,public_key IS NOT NULL,primary_device_id FROM devices WHERE wg_key=?",
@@ -424,16 +454,24 @@ fn issue_for(
         )
         .optional()?;
     let reissued = existing.is_some();
-    if existing
-        .as_ref()
-        .is_some_and(|row| row.3 != primary_device_id)
+    if let Some((id, _, paired, parent)) = &existing
+        && *parent != primary_device_id
     {
-        return Err(bad(
-            "This key belongs to another phone or profile; reconnect its existing record",
-        ));
+        return Err(bad(if primary_device_id.as_ref() == Some(id) {
+            "This is the main profile’s key. Open Bungee in the Android profile you’re adding and copy its own public key."
+        } else if !paired {
+            "An earlier invitation reserves this key. Check its record in Pairing & history before creating a new invitation."
+        } else {
+            "Another saved record uses this key. Check Pairing & history or copy the public key from the Android profile you’re adding."
+        }));
     }
     let (id, address) = match existing {
         Some((_, _, true, _)) => {
+            if primary_device_id.is_some() {
+                return Err(bad(
+                    "This key is already saved on this phone. Choose Reconnect profile on the existing profile or copy a different profile’s key.",
+                ));
+            }
             return Err(bad(
                 "This phone key is already bound. Use Reconnect on its saved device record to replace its connection and keep history",
             ));
@@ -580,6 +618,7 @@ mod tests {
                 wg_public_key: STANDARD.encode([8u8; 32]),
                 primary_device_id: None,
                 main_profile_name: None,
+                cancel_invitation_id: None,
             };
             assert!(issue(&app, input, prepare).is_err());
             let db = app.db.lock().unwrap();

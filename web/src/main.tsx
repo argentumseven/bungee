@@ -49,6 +49,7 @@ import { PhoneHeader, ProfileDot, ConnectionBadge, HealthLabel, focusLabel, phon
 import { current } from "./freshness";
 import { heldLabel, heldToast, requestTiming } from "./profileQueue";
 import { MainProfileChoice, ProfileSetup } from "./ProfileSetup";
+import { PairingError } from "./PairingError";
 import { AppearanceControl, useAppearance } from "./Appearance";
 import { RecoveryMessagePreview } from "./RecoveryMessagePreview";
 import { PasswordSettings } from "./PasswordSettings";
@@ -148,7 +149,8 @@ function App() {
   const [photoScope, setPhotoScope] = useState("");
   const [diagnosticsRequest, setDiagnosticsRequest] = useState<DiagnosticRequest>();
   const [profileChoice, setProfileChoice] = useState<{ phoneId: string; profileId: string }>();
-  const [profileSetup, setProfileSetup] = useState<{ phoneId: string; invite: boolean }>();
+  const [profileSetup, setProfileSetup] = useState<{ phoneId: string; invite: boolean; request: number }>();
+  const [pairingError, setPairingError] = useState("");
   const [multiProfile,setMultiProfile]=useState(false),[mainProfile,setMainProfile]=useState("Owner");
   const [recordsDevice,setRecordsDevice]=useState("");
   const [pairingTarget,setPairingTarget]=useState<Device|null>(null);
@@ -246,7 +248,8 @@ function App() {
   };
   const manageProfiles = (phoneId: string, invite: boolean) => {
     setRecordsDevice(phoneId);
-    setProfileSetup({ phoneId, invite });
+    // Opening setup again from the same phone card should start a fresh form.
+    setProfileSetup(previous => ({ phoneId, invite, request: (previous?.request ?? 0) + 1 }));
     setPage("Pairing & history");
   };
   const managedPhone = active.find(phone => phone.id === profileSetup?.phoneId && phone.id === recordsDevice);
@@ -275,6 +278,7 @@ function App() {
       setPhotoScope("");
       setProfileChoice(undefined);
       setProfileSetup(undefined);
+      setPairingError("");
       setDiagnosticsRequest(undefined);
       setSelected("");setMultiProfile(false);setMainProfile("Owner");
       setPage("Overview");
@@ -404,6 +408,7 @@ function App() {
   }
   async function enroll(e: React.FormEvent) {
     e.preventDefault();
+    setPairingError("");
     setBusy(true);
     try {
       const data = await api("/enrollments", {
@@ -413,7 +418,7 @@ function App() {
       setBundle(JSON.stringify(data));
       await load();
     } catch (e) {
-      setError((e as Error).message);
+      setPairingError((e as Error).message);
     } finally {
       setBusy(false);
     }
@@ -453,6 +458,7 @@ function App() {
   }
   function close() {
     setModal(null);
+    setPairingError("");
     setClearTarget(null);
     setBundle("");
     setQr(null);
@@ -998,7 +1004,7 @@ function App() {
               onViewHistory={d=>{setSelected(d.id);setTrackingTab("Current estimate");setPage("Tracking");}}
               />
             {managedPhone && <div id="profile-management">
-              <ProfileSetup key={`${managedPhone.id}-${profileSetup?.invite}`} phone={managedPhone} invite={profileSetup?.invite} />
+              <ProfileSetup key={profileSetup?.request} phone={managedPhone} phones={devices} invite={profileSetup?.invite} />
             </div>}
             {purgedBinding&&<section className="panel records-next"><Check size={19}/><span>Inactive pairing removed for {purgedBinding.name}. Saved history was kept.</span><button className="secondary" onClick={()=>{setName(purgedBinding.name);setWgKey("");setPreviousWgKey(purgedBinding.wg_public_key||"");setBundle("");setModal("enroll");}}>Create another invitation</button></section>}
           </>}
@@ -1120,7 +1126,7 @@ function App() {
                       : modal === "erase_archive" ? "Delete this phone record and history?" : modal === "reconnect" ? "Reconnect this phone · keep history" : modal === "purge_binding" ? "Remove this inactive pairing?" : "Pairing instructions"}
             </h2>
             {modal === "enroll" && !bundle && (
-              <form onSubmit={enroll}>
+              <form onSubmit={enroll} onChange={() => setPairingError("")}>
                 <p>
                   Open Bungee on the phone and copy its WireGuard public key.
                   The private key never leaves the phone.
@@ -1148,12 +1154,13 @@ function App() {
                 />
                 {previousWgKey && <p className="fine">
                   Only reuse the previous key if it still matches the key shown on this phone. Reinstalling Bungee changes it.
-                  <button type="button" className="text-button" onClick={() => setWgKey(previousWgKey)}>Use previous phone key</button>
+                  <button type="button" className="text-button" onClick={() => { setWgKey(previousWgKey); setPairingError(""); }}>Use previous phone key</button>
                 </p>}
                 <p className="fine">
                   The phone user must approve sharing. Reissuing an invitation for
                   an unpaired phone invalidates its earlier invitation and tunnel secret.
                 </p>
+                {pairingError && <PairingError message={pairingError} />}
                 <button className="primary full" disabled={busy}>
                   <Plus size={17} />
                   Create one-time enrollment
@@ -1209,9 +1216,15 @@ function App() {
             )}
             {modal==="erase_archive"&&registrationTarget&&<><p>Permanently delete this phone record and all saved GPS, IP history, photos and check-ins for <strong>{registrationTarget.name}</strong>? This does not change the phone and cannot be undone from the manager.</p><button className="primary danger full" disabled={busy} onClick={async()=>{setBusy(true);setError("");try{await api(`/devices/${registrationTarget.id}/archive`,{method:"DELETE"});setModal(null);setRegistrationTarget(null);setRecordsDevice("");await load();setToast("Saved archive erased.")}catch(e){setError((e as Error).message)}finally{setBusy(false)}}}>Delete phone record & history</button></>}
             {modal==="reconnect"&&registrationTarget&&<form onSubmit={async e=>{
-              e.preventDefault();setBusy(true);setError("");
-              try{const result=await api(`/devices/${registrationTarget.id}/reconnect`,{method:"POST",body:JSON.stringify({wg_public_key:wgKey})});setBundle(JSON.stringify(result));setName(registrationTarget.name);setModal("enroll");await load();setToast("New invitation ready. The same device’s GPS and saved history were kept.");}catch(e){setError((e as Error).message);}finally{setBusy(false);}
-            }}><p>Use this after reinstalling or replacing Bungee on <strong>{registrationTarget.name}</strong>. Copy the current public key shown by the phone. The old connection is disabled, and a fresh invitation reconnects to this same saved device with its history intact.</p><label htmlFor="replacement-key">Current phone WireGuard public key</label><input id="replacement-key" required value={wgKey} onChange={e=>setWgKey(e.target.value)}/><button className="primary full" disabled={busy}>Create replacement invitation · keep history</button></form>}
+              e.preventDefault();setBusy(true);setPairingError("");
+              try{const result=await api(`/devices/${registrationTarget.id}/reconnect`,{method:"POST",body:JSON.stringify({wg_public_key:wgKey.trim()})});setBundle(JSON.stringify(result));setName(registrationTarget.name);setModal("enroll");await load();setToast("New invitation ready. The same device’s GPS and saved history were kept.");}catch(e){setPairingError((e as Error).message);}finally{setBusy(false);}
+            }}>
+              <p>Use this after reinstalling or replacing Bungee on <strong>{registrationTarget.name}</strong>. Copy the current public key shown by the phone. The old connection is disabled, and a fresh invitation reconnects to this same saved device with its history intact.</p>
+              <label htmlFor="replacement-key">Current phone WireGuard public key</label>
+              <input id="replacement-key" required value={wgKey} onChange={e=>{setWgKey(e.target.value);setPairingError("");}}/>
+              {pairingError && <PairingError message={pairingError} />}
+              <button className="primary full" disabled={busy}>Create replacement invitation · keep history</button>
+            </form>}
             {modal === "message" && (
               <form
                 className="message-composer"
@@ -1319,7 +1332,7 @@ function App() {
                 </div>
               </>
             )}
-            {["clear_location","purge_binding","erase_archive","reconnect"].includes(modal)&&<button className="secondary record-cancel" disabled={busy} onClick={()=>setModal(null)}>Cancel</button>}
+            {["clear_location","purge_binding","erase_archive","reconnect"].includes(modal)&&<button className="secondary record-cancel" disabled={busy} onClick={close}>Cancel</button>}
             {error && (
               <div className="error" role="alert">
                 {error}

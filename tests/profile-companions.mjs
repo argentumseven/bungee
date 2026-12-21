@@ -9,6 +9,60 @@ import {phone} from './support/phone.mjs';
 const caps=['locate','flash','ring','message','clear_message','stop_all'];
 const invite=(f,parent,name='Work')=>f.admin('/api/enrollments','POST',{name,wg_public_key:randomBytes(32).toString('base64'),primary_device_id:parent});
 
+test('only an explicit correction can replace an unused invitation from another record', async t => {
+  const f = await fixture(t);
+  const main = await phone(f, { profiles: true });
+  const other = await phone(f, { profiles: true });
+  const issue = (key, cancel, parent = main.id) => f.admin('/api/enrollments', 'POST', {
+    name: 'Work', wg_public_key: key, primary_device_id: parent, cancel_invitation_id: cancel,
+  });
+  const ownerKey = main.bundle.wireguard.client_public_key;
+  const ownerConflict = await issue(ownerKey);
+  assert.equal(ownerConflict.status, 400);
+  assert.match((await ownerConflict.json()).error, /main profile/);
+  assert.equal((await issue(ownerKey, main.id)).status, 409);
+  assert.equal((await issue(other.bundle.wireguard.client_public_key, other.id)).status, 409);
+
+  const key = randomBytes(32).toString('base64');
+  const earlier = await (await issue(key, undefined, null)).json();
+  assert.equal((await issue(key)).status, 400);
+  assert.equal((await issue(key, other.id)).status, 409);
+  assert.equal((await issue(randomBytes(32).toString('base64'), earlier.device_id)).status, 409);
+  assert.equal((await issue(key, earlier.device_id, null)).status, 409);
+  // A reconnect invitation can still have saved history. Never move it with the key.
+  f.sql('INSERT INTO location_history(device_id,observed_at,received_at,latitude,longitude,accuracy) VALUES(?,1,1,1,2,3)', [earlier.device_id]);
+  f.sql("CREATE TRIGGER refuse_new BEFORE INSERT ON enrollments BEGIN SELECT RAISE(ABORT,'storage error'); END");
+  assert.equal((await issue(key, earlier.device_id)).status, 500);
+  f.sql('DROP TRIGGER refuse_new');
+  assert.deepEqual(f.sql('SELECT d.wg_key FROM devices d JOIN enrollments e ON e.device_id=d.id WHERE d.id=?', [earlier.device_id]), [[key]]);
+  const corrected = await issue(key, earlier.device_id);
+  assert.equal(corrected.status, 200);
+  const bundle = await corrected.json();
+  assert.notEqual(bundle.device_id, earlier.device_id);
+  assert.equal(bundle.profile.primary_device_id, main.id);
+  assert.notEqual(bundle.token, earlier.token);
+  assert.notEqual(bundle.wireguard.preshared_key, earlier.wireguard.preshared_key);
+  assert.deepEqual(f.sql('SELECT revoked,binding_released,primary_device_id FROM devices WHERE id=?', [earlier.device_id]), [[1, 1, null]]);
+  assert.deepEqual(f.sql('SELECT device_id FROM location_history'), [[earlier.device_id]]);
+  assert.deepEqual(f.sql('SELECT device_id FROM enrollments'), [[bundle.device_id]]);
+  assert.equal((await issue(key, earlier.device_id)).status, 409, 'stale confirmation');
+  assert.equal((await issue(key, bundle.device_id)).status, 409, 'same phone uses normal reissue');
+  const paired = await phone(f, { bundle, primaryDeviceId: main.id });
+  f.sql('UPDATE devices SET last_contact=0,last_seen=0 WHERE id=?', [paired.id]);
+  assert.equal((await issue(key, paired.id, other.id)).status, 409, 'even if redeemed after the dialog opened and now offline');
+  for (const device of [paired, main, other]) {
+    assert.equal((await device.request('/v1/commands', {})).status, 200);
+  }
+  assert.equal((await f.admin(`/api/devices/${paired.id}`, 'DELETE')).status, 200);
+  assert.equal((await issue(key, paired.id, other.id)).status, 409, 'revocation still requires explicit purge');
+
+  const expired = await (await invite(f, other.id)).json();
+  f.sql('DELETE FROM enrollments WHERE device_id=?', [expired.device_id]);
+  const replacement = await issue(expired.wireguard.client_public_key, expired.device_id);
+  assert.equal(replacement.status, 200);
+  assert.equal((await replacement.json()).profile.primary_device_id, main.id);
+});
+
 test('one phone groups independent profile credentials and enforces the action-only role',async t=>{
  const f=await fixture(t),main=await phone(f,{profiles:true,name:'My phone',capabilities:caps});
  const profile=await phone(f,{name:'Sandbox',primaryDeviceId:main.id,capabilities:caps});

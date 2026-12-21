@@ -75,6 +75,8 @@ The CA private key stays host-only; Rust receives only a read-only leaf certific
 
 There is no remote unattended enrollment and no server-generated phone private key. A compromised administrator or a stolen, still-valid invitation is within the provisioning trust boundary. Do not photograph or publish invitations. After an interrupted enrollment, **Retry saved pairing & start sharing** confirms an already-bound signing identity through signed policy sync. An expired, never-enrolled invitation can be reissued with the same WireGuard public key. Reissue rotates its token and PSK; paired identities cannot be rebound.
 
+An administrator can [replace an unused invitation](PROFILE-COMPANIONS.md#resolve-a-pairing-conflict) when a key was entered under the wrong phone. The server checks the original record ID, the key, the different destination and the absence of a bound signing key in the same transaction that issues the new invitation. It retains the original record and history, invalidates the old invitation and creates a new profile with fresh secrets. A paired installation remains protected even while offline.
+
 ## Signed device requests
 
 Legacy requests and `/v1/runtime` registration include `X-Bungee-Device`, `X-Bungee-Time` (Unix seconds), `X-Bungee-Nonce` (random UUID), and a base64 DER ECDSA/SHA-256 signature of UTF-8:

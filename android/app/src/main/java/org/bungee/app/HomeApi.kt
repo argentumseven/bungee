@@ -22,6 +22,11 @@ class HomeApi(private val identity: Identity, val clock: HomeClock = HomeClock()
         val result = try { request("/v1/enroll", body, signed = false, authorization = authorization) }
         catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
+            // A duplicate profile is a definite rejection. A follow-up sync would
+            // hide it behind an authentication error for this unused invitation.
+            if (e is HomeApiException && e.status == 409) {
+                throw IllegalArgumentException("This Android profile is already paired. In Pairing & history, cancel the extra invitation and reconnect the saved profile.", e)
+            }
             // The one-use redemption may have committed before its response was lost.
             // This succeeds only if the server already bound THIS signing key to this device ID.
             val existing = request("/v1/sync", JSONObject().put("report", JSONObject()), authorization = authorization)

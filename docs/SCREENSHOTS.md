@@ -163,6 +163,12 @@ A disposable companion invitation waiting for enrollment.
 
 ![Pending companion in the Bungee web manager](screenshots/profile-workflow-pending-invitation.png)
 
+### Profile pairing error
+
+The mobile dashboard identifies an unused invitation for the entered key and offers to replace it after confirmation. The public key comes from the test fixture.
+
+![Profile pairing error beside the key and stacked invitation buttons](screenshots/profile-workflow-key-conflict.png)
+
 ### Paired profile overview
 
 One physical phone with separately paired Android installations. **Active Android profile** names the profile the server judges to be in the foreground, and the list marks each profile **Active** or **Background**; the command target defaults to **Automatic · active profile**.

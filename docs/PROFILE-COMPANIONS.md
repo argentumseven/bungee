@@ -33,6 +33,20 @@ Before step 3 finishes, the invitation appears only in setup, explicitly marked 
 
 Each phone supports **eight enabled companions plus its main installation**. Pending invitations reserve slots; disconnected profiles do not. Reconnecting an enabled profile keeps its slot. Reconnecting a disconnected profile needs a free slot.
 
+### Resolve a pairing conflict
+
+Each Android user has its own Bungee public key, even on one physical phone. The profile name is a label. The key determines which installation can use the QR code.
+
+| What you see | What to do |
+| --- | --- |
+| The key matches the main profile or another paired phone | Switch to the Android user you want to add. Copy the key from Bungee there. Leave the main pairing connected. |
+| An unused invitation reserves the key under the wrong phone or as a separate phone | Check the record named in the error. **Replace unused invitation** asks for confirmation, cancels that unused invitation and creates one under the selected phone. The original record keeps its history. If someone has already used the invitation, Bungee refuses to replace it. |
+| The right profile already has a pending or expired invitation | Choose **Reissue profile invitation** on that profile. Confirm the public key and create a fresh invitation. Only the newest QR code works. |
+| The same profile was paired before a local reset or reinstall | In **Pairing & history**, choose the phone, then **Manage Android profiles → Reconnect profile** on the saved profile. Use its current public key. Confirming replaces that profile’s connection and keeps its history. If you already created an extra invitation for this key, cancel the extra invitation first. |
+| The Android app says the invitation uses a different public key | Scan it inside the Android user that supplied the key. If the app’s key changed, create a fresh invitation with the current key. |
+
+![An unused invitation conflict and the option to replace it on a narrow dashboard](screenshots/profile-workflow-key-conflict.png)
+
 ## Read the phone at a glance
 
 After pairing, **Devices → phone name** shows one phone overview. Its **Android profiles** list names the main profile and each paired companion with a connection badge and, on a multi-profile phone, whether that profile is **Active** or in the **Background**. **Active Android profile** names the profile the server currently judges to be in the foreground, or says **Switching profiles**. While no profile is confirmed in front, for example while the phone is out of contact, it names the profile that was **last active** and how long ago (from 1.1.28; earlier versions said **Focus unconfirmed**). **Check-ins** shows how often the phone checks in and when it last did, and each profile in the list shows its own last check-in. The phone count remains one.

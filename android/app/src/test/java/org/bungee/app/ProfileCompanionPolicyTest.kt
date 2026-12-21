@@ -5,6 +5,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ProfileCompanionPolicyTest {
+    @Test fun invitationRequiresThisInstallationsKeyAndExplainsHowToCorrectAMismatch() {
+        val wireguard = JSONObject().put("client_public_key", "enrolled-key")
+        ProfileCompanionPolicy.requireMatchingKey(wireguard, "enrolled-key")
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            ProfileCompanionPolicy.requireMatchingKey(wireguard, "different-key")
+        }
+        assertTrue(error.message!!.contains("this Android profile"))
+        assertFalse(error.message!!.contains("enrolled-key"))
+        assertFalse(error.message!!.contains("different-key"))
+        assertThrows(IllegalArgumentException::class.java) {
+            ProfileCompanionPolicy.requireMatchingKey(JSONObject(), "")
+        }
+    }
+
     @Test fun legacyPairingRemainsPrimaryAndCompanionRequiresASeparateValidParent() {
         assertFalse(ProfileCompanionPolicy.isCompanion(JSONObject().put("device_id","legacy")))
         val parent="33201124-a4e7-44d7-b07f-cf17fd11c8e7"
