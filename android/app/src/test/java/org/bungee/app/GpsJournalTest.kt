@@ -60,6 +60,23 @@ class GpsJournalTest {
         assertEquals(1, reopened.report().getInt("queued_fixes"))
         assertEquals(101L, reopened.newest(Long.MAX_VALUE)!!.getLong("observed_at"))
     }
+    @Test fun upgradePreservesUnsentFixesAndTheCheckpointFollowsConsentAndErasure() = withDatabase { db, journal ->
+        journal.migrate(JSONArray().put(point(100)).put(point(90)), 5)
+        db.execute("ALTER TABLE gps_meta DROP COLUMN last_fix")
+        db.transaction { GpsJournal.upgradeFromV1(db) }
+        assertEquals(90L, journal.report().getLong("last_fix_at"))
+        assertEquals(2, journal.batch(25, 200).length())
+        assertEquals(5, journal.report().getInt("dropped_fixes"))
+        journal.append(point(102))
+        journal.acknowledge(journal.batch(25, 200))
+        val reopened = GpsJournal(db, cipher())
+        assertEquals(0, reopened.report().getInt("queued_fixes"))
+        assertEquals(102L, reopened.report().getLong("last_fix_at"))
+        reopened.clear()
+        assertFalse(journal.report().has("last_fix_at"))
+        journal.append(point(System.currentTimeMillis() / 1000 + 3600))
+        assertFalse(journal.report().has("last_fix_at"))
+    }
     @Test fun oneFixAtCapacityChangesOnlyOneCiphertextAndRollsBackCompletelyOnStorageFailure() = withDatabase { db, journal ->
         journal.migrate(JSONArray().apply { repeat(GpsBacklog.MAX_POINTS) { put(point(it+1L)) } }, 2)
         val before = db.query("SELECT observed_at,payload FROM gps_points WHERE observed_at=?", 5000L).single()[1] as ByteArray

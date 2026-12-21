@@ -13,6 +13,7 @@ export const phoneKinds: Record<string, string> = {
   location_off: "Location turned off", location_on: "Location turned on",
   permission_lost: "Location permission removed", permission_restored: "Location permission granted",
   gps_gap: "GPS fixes stopped", gps_gap_ended: "GPS fixes resumed",
+  sharing_health: "Sharing health",
 };
 export const categories: Record<string, string> = { manual: "Manual", automatic: "Automatic", system: "Android / system", crash: "Crash", error: "Error", unknown: "Unknown" };
 

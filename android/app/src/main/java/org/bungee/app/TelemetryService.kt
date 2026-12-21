@@ -41,7 +41,13 @@ class TelemetryService : Service() {
     private var actionGeneration = 0L
     private var sampler: Job? = null
     private var queueUploadFailed = false
-    private var lastPoll: Long? = null
+    private val progress = SharingProgress()
+    private val connectionWatch = SharingWatchdog(connection = true)
+    private val sampleWatch = SharingWatchdog(connection = false)
+    private val retry = DdilRetry()
+    private var workerApi: HomeApi? = null
+    private val stopCheckWakeup = Channel<Unit>(Channel.CONFLATED)
+    private val powerCheck = RetryWindow(5 * 60_000L)
     private data class Observation(val point: JSONObject, val epoch: String, val stamp: DisclosureFence.Stamp)
     @Volatile private var network: Network? = null
     private var watchingNetwork = false
@@ -55,7 +61,7 @@ class TelemetryService : Service() {
     /** Alarm wake-ups end a sampling pause. Handler timers stop counting while the CPU sleeps, which is exactly
      * what happens with no radio traffic (airplane mode, no signal) and the screen off. */
     private val tickReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) { sampleTick.trySend(Unit) }
+        override fun onReceive(context: Context, intent: Intent) { sampleTick.trySend(Unit); checkProgress() }
     }
     private val deviceStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -68,16 +74,48 @@ class TelemetryService : Service() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != Intent.ACTION_USER_PRESENT) return
             CameraBootRecovery.resumePending(this@TelemetryService)
-            checkPolling()
+            checkProgress()
         }
     }
-    private fun checkPolling() {
-        // Android can suspend timers in deep sleep without changing networks. Reuse the usual
-        // retry path so waking up cannot bypass the authentication cooldown or start a second poll.
-        if (!SharingRecovery.needsPoll(status.value.connected, lastPoll, elapsed(), connectionNow().intervals.commandCheckS)) return
-        network = runCatching { getSystemService(ConnectivityManager::class.java).activeNetwork }.getOrDefault(network)
-        wakeForNetworkChange()
+    /** Called only on the main thread from existing wakeups. A healthy check does no I/O. */
+    private fun checkProgress() {
+        if (activeService !== this || !status.value.running) return
+        val now = elapsed()
+        val uptime = SystemClock.uptimeMillis()
+        val request = workerApi?.requests?.current
+        connectionWatch.inspect(now, uptime, worker?.isActive == true, request != null)?.let {
+            repair(connectionWatch, it, worker, request)
+        }
+        sampleWatch.inspect(now, uptime, sampler?.isActive == true)?.let {
+            repair(sampleWatch, it, sampler, null)
+        }
     }
+
+    private fun repair(watch: SharingWatchdog, action: SharingWatchdog.Action, old: Job?, request: Long?) {
+        val sampling = watch === sampleWatch
+        if (action == SharingWatchdog.Action.RECHECK) {
+            // Only an expired wait. No peer teardown, permission promotion or forced sample.
+            if (sampling) sampleTick.trySend(Unit) else connectionWakeup.trySend(Unit)
+            return
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            watch.repair(action, old, allowed = ::canRepair,
+                cancelRequest = {
+                    if (request != null) withContext(Dispatchers.IO) { runCatching { Transport.cancelRequest(request) } }
+                },
+                record = { reason -> withContext(Dispatchers.IO) {
+                    SharingHistory.observe(this@TelemetryService, progress) { issue(reason, sampling) }
+                } },
+                disconnect = { disconnectPeer() },
+                replace = { if (sampling) startSampler() else startWorker() },
+                restartService = { stopSelf() }, // onDestroy uses the bounded session recovery path.
+            )
+        }
+    }
+    private fun canRepair() = runCatching {
+        activeService === this && status.value.running && LocalSafety.sharingRequested(this) &&
+            identity.enrolled && identity.requestsAllowed()
+    }.getOrDefault(false)
     @Volatile private var locationForeground = false
     @Volatile private var sharingRecoverySupported = false
     private val recovery = SharingRecovery()
@@ -148,7 +186,13 @@ class TelemetryService : Service() {
     }
     /** Records changes in airplane mode, location services and permissions. Blocking; call off the main thread. */
     private fun recordDeviceState(live: Boolean, sharing: Boolean) {
-        if (!::identity.isInitialized || identity.profileCompanion) return
+        if (!::identity.isInitialized) return
+        if (synchronized(powerCheck) { powerCheck.reserve(elapsed()) }) {
+            val saver = runCatching { getSystemService(PowerManager::class.java).isPowerSaveMode }.getOrNull()
+            val restricted = runCatching { getSystemService(ActivityManager::class.java).isBackgroundRestricted }.getOrNull()
+            SharingHistory.observe(this, progress) { power(saver, restricted) }
+        }
+        if (identity.profileCompanion) return
         runCatching { DeviceStateMonitor.check(this, live, sharing) }
     }
     /** A gap is reported once when it is noticed and once when it ends, with the circumstances Android shows. */
@@ -180,30 +224,43 @@ class TelemetryService : Service() {
     private fun retryLocation(requested: Boolean = false) {
         val stamp = PrivacySends.fence.stamp()
         val access = gpsAccess()
+        var attempted = false
         val promoted = recovery.retryLocation(access, elapsed(), requested) {
+            attempted = true
             PrivacySends.fence.checked(stamp, {
                 activeService === this && identity.requestsAllowed() && identity.enrolled &&
                     (!requested || identity.allowCommands) && gpsAccess() == "start_restricted"
             }) { foreground(true) }
         }
         status.value = status.value.copy(gpsAccess = if (promoted) gpsAccess() else access)
+        if (attempted) scope.launch(Dispatchers.IO) {
+            SharingHistory.observe(this@TelemetryService, progress) { promotion(promoted) }
+        }
         if (requested && promoted) { resample.set(true); sampleTick.trySend(Unit) }
     }
     private fun restartMode() = if (LocalSafety.sharingRequested(this)) START_STICKY else START_NOT_STICKY
     private val tunnelOwner = Any()
     private val connectionWakeup = Channel<Unit>(Channel.CONFLATED)
     private val tunnelRestartRequested = AtomicBoolean(false)
+    private val networkSwitched = AtomicBoolean(false)
     private fun wakeForNetworkChange() {
         tunnelRestartRequested.set(true)
         connectionWakeup.trySend(Unit)
     }
     private val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(value: Network) { network = value; wakeForNetworkChange() }
+        override fun onAvailable(value: Network) {
+            if (network != null && network != value) networkSwitched.set(true)
+            network = value
+            wakeForNetworkChange()
+        }
         override fun onLost(value: Network) { if (network == value) { network = null; wakeForNetworkChange() } }
     }
     private fun elapsed() = SystemClock.elapsedRealtime()
-    private suspend fun updateQueueStatus(): Boolean {
-        val report = withContext(Dispatchers.IO) { optionalGpsQueue { identity.backlogReport() } } ?: return false
+    private suspend fun updateQueueStatus(sampled: Boolean = false): Boolean {
+        val report = withContext(Dispatchers.IO) {
+            if (sampled) SharingHistory.observe(this@TelemetryService, progress) { sampled() }
+            optionalGpsQueue { identity.backlogReport() }
+        } ?: return false
         status.value = status.value.copy(queuedFixes = report.getInt("queued_fixes"), droppedFixes = report.getLong("dropped_fixes"))
         return true
     }
@@ -268,7 +325,7 @@ class TelemetryService : Service() {
         }
         // A second automatic start must not downgrade an existing while-in-use location service.
         val visible = intent?.action in listOf("USER_START", "VISIBLE_RECOVERY", "VISIBLE_PROCESS_RECOVERY")
-        if (worker?.isActive == true && !visible) return restartMode()
+        if (worker != null && !visible) { checkProgress(); return restartMode() }
         val enrolledId: String
         val locationType: Boolean
         try {
@@ -296,41 +353,54 @@ class TelemetryService : Service() {
             stopSelf(); return START_NOT_STICKY
         }
         runCatching { updateLocationStatus() }
-        if (worker?.isActive == true) return restartMode()
+        if (worker != null) { checkProgress(); return restartMode() }
         try { SharingProcessRecovery.started(this, intent?.action) }
         catch (_: Exception) {
             SharingHistory.record(this, SharingReason.CONSENT_STORAGE_ERROR)
             stopSelf(); return START_NOT_STICKY
         }
-        SharingHistory.bind(this, enrolledId)
+        SharingHistory.bind(this, enrolledId, progress)
         SharingHistory.started(this, when (intent?.action) {
             "USER_START" -> SharingReason.USER_START
             "AUTO_START", "VISIBLE_RECOVERY", "PROCESS_RECOVERY", "VISIBLE_PROCESS_RECOVERY" -> SharingReason.AUTOMATIC_START
             else -> SharingReason.SYSTEM_RESTART
         })
-        status.value = status.value.copy(running = true, connected = false, text = "Connecting to your household", nextRetryAt = null)
+        status.value = status.value.copy(running = true, connected = false, text = "Connecting to your household",
+            nextRetryAt = null, lastSent = progress.lastCompleted?.times(1000))
         profileGpsSupported = runCatching { identity.profileCompanion && identity.profileGpsSupported }.getOrDefault(false)
         // Anything that changed while Bungee was not running is recorded now, without a claimed time.
         scope.launch(Dispatchers.IO) { recordDeviceState(live = false, sharing = true) }
         // A GPS wait or photo upload must not hold up an emergency stop.
         scope.launch {
             val urgent = HomeApi(identity)
+            var active = false
             sharingLoop(onFailure = { /* The regular poll owns network backoff. */ }) {
-                delay(2000)
-                if (!identity.enrolled || !identity.allowCommands || !status.value.connected ||
-                    (ringJob?.isActive != true && remoteAction?.isActive != true &&
-                     withContext(Dispatchers.IO) { !identity.state("management").optBoolean("lost_mode_active") && identity.recoveryMessage == null })) return@sharingLoop
+                StopCheck.await(active, stopCheckWakeup)
+                checkProgress()
+                active = status.value.connected && identity.enrolled && identity.allowCommands &&
+                    (ringJob?.isActive == true || remoteAction?.isActive == true ||
+                        withContext(Dispatchers.IO) { identity.state("management").optBoolean("lost_mode_active") || identity.recoveryMessage != null })
+                if (!active) return@sharingLoop
                 val response = withContext(Dispatchers.IO) { urgent.request("/v1/commands", JSONObject().put("only_stop", true)) }
                 val stops = response.getJSONArray("commands")
                 for (n in 0 until stops.length()) execute(urgent, stops.getJSONObject(n), elapsed()+20_000)
             }
         }
+        startSampler()
+        startWorker()
+        return restartMode()
+    }
+
+    private fun startSampler() {
         // Sampling is independent: a long network timeout/backoff cannot suspend the GPS trail.
         sampler = scope.launch {
             sharingLoop(onFailure = {
+                sampleWatch.working(SystemClock.uptimeMillis(), SharingWatchdog.SAMPLING)
+                withContext(Dispatchers.IO) { SharingHistory.observe(this@TelemetryService, progress) { issue(SharingReason.SAMPLER_FAILED, true) } }
                 status.value = status.value.copy(text = "GPS sampling interrupted · retrying")
                 delay(60_000)
             }) {
+                sampleWatch.working(SystemClock.uptimeMillis(), SharingWatchdog.SAMPLING)
                 if (!identity.requestsAllowed() || !identity.enrolled) {
                     delay(60_000)
                     return@sharingLoop
@@ -360,13 +430,18 @@ class TelemetryService : Service() {
                         if (gpsHealth.miss(wall) && !identity.profileCompanion) withContext(Dispatchers.IO) { recordGpsGap(restored = false, wall = wall, gapSeconds = null) }
                     }
                 }
-                updateQueueStatus()
-                sleepUntil(cycleStart + if (haste || !collecting) spacing else gpsHealth.spacingMillis(spacing))
+                updateQueueStatus(sampled = true)
+                sampleWatch.completed()
+                val target = cycleStart + if (haste || !collecting) spacing else gpsHealth.spacingMillis(spacing)
+                sampleWatch.waiting(target)
+                sleepUntil(target)
             }
         }
+    }
+
+    private fun startWorker() {
         worker = scope.launch {
-            val api = HomeApi(identity)
-            val retry = DdilRetry()
+            val api = HomeApi(identity).also { workerApi = it }
             var nextTelemetry = 0L
             var lastUpload = Long.MIN_VALUE / 2
             var draining = false
@@ -374,27 +449,34 @@ class TelemetryService : Service() {
             var advertised: List<String>? = null
             suspend fun handleWakeup() {
                 if (tunnelRestartRequested.getAndSet(false)) {
-                    disconnectPeer()
+                    disconnectPeer(switched = networkSwitched.getAndSet(false))
                 }
                 retry.networkChanged(elapsed())
             }
             while (isActive) {
+                connectionWatch.working(SystemClock.uptimeMillis(), SharingWatchdog.CONNECTING)
                 if (LocalSafety.isStopped(this@TelemetryService) || ManagementAgent.blocksPersonalOperation(this@TelemetryService)) {
                     if (!LocalSafety.isStopped(this@TelemetryService)) SharingHistory.ended(this@TelemetryService, SharingReason.MANAGEMENT_BLOCKED)
                     stopSelf(); break
                 }
+                var pollAt: Long? = null
+                var completedAt: Long? = null
+                var acknowledgement: JSONObject? = null
                 try {
                     if (connectionWakeup.tryReceive().isSuccess) handleWakeup()
                     val noNetwork = watchingNetwork && network == null
                     val wait = if (noNetwork) 60_000L else (retry.nextAttempt - elapsed()).coerceAtLeast(0)
                     if (noNetwork || wait > 0) {
                         if (noNetwork) {
+                            withContext(Dispatchers.IO) { SharingHistory.observe(this@TelemetryService, progress) { network(true) } }
                             disconnectPeer()
                             status.value = status.value.copy(running = true, connected = false, text = "No network · GPS stays queued on this phone", nextRetryAt = null)
                         }
+                        connectionWatch.waiting(elapsed() + wait)
                         val event = withTimeoutOrNull(wait.coerceAtLeast(1)) { connectionWakeup.receive(); true } == true
+                        connectionWatch.working(SystemClock.uptimeMillis(), SharingWatchdog.CONNECTING)
                         if (event) handleWakeup()
-                        else if (noNetwork) {
+                        if (noNetwork && network == null) {
                             val available = runCatching { getSystemService(ConnectivityManager::class.java).activeNetwork }.getOrNull()
                             if (available != null) { network = available; retry.networkChanged(elapsed()) }
                         }
@@ -402,11 +484,16 @@ class TelemetryService : Service() {
                     }
                     val started = elapsed()
                     retry.attempted(started)
-                    withContext(Dispatchers.IO) { HomeTunnel.connect(this@TelemetryService, identity, JSONObject(identity.bundle!!), tunnelOwner) }
+                    withContext(Dispatchers.IO) {
+                        if (watchingNetwork) SharingHistory.observe(this@TelemetryService, progress) { network(false) }
+                        HomeTunnel.connect(this@TelemetryService, identity, JSONObject(identity.bundle!!), tunnelOwner)
+                    }
                     // Commands and saved receipts take precedence over bulk GPS catch-up on a short link.
                     val probeStarted = elapsed()
                     val polled = try { withContext(Dispatchers.IO) { api.request("/v1/commands") }.also { if (!identity.profileCompanion) ConnectionHealth.success(elapsed()-probeStarted) } } catch (e: Exception) { if (!identity.profileCompanion) ConnectionHealth.failed(); throw e }
-                    lastPoll = elapsed()
+                    pollAt = System.currentTimeMillis() / 1000
+                    connectionWatch.working(SystemClock.uptimeMillis(), SharingWatchdog.PROCESSING)
+                    if (!status.value.connected) stopCheckWakeup.trySend(Unit)
                     status.value = status.value.copy(connected = true)
                     sharingRecoverySupported = polled.optBoolean("supports_sharing_recovery")
                     updateLocationStatus()
@@ -432,22 +519,30 @@ class TelemetryService : Service() {
                     // Set when this report released a request for this profile: collect it now, not one interval later.
                     var commandsWaiting = false
                     if (elapsed() < deadline) { withContext(Dispatchers.IO) {
+                        val reportStamp = PrivacySends.fence.stamp()
                         val (foreground, since) = foregroundReport()
                         val report = ManagementAgent.report(this@TelemetryService, identity, foreground, cameraOptInSupported)
+                        SharingHistory.addReport(this@TelemetryService, report, progress.takeIf { polled.optBoolean("supports_sharing_health") },
+                            status.value.gpsAccess, queueUploadFailed || (report.has("delivery") && report.isNull("delivery")))
                         if (connectionPolicySupported) report.put("connection_policy", connectionReport())
                         if (profileFocusSupported) {
                             report.put("foreground_since_ms", since ?: JSONObject.NULL)
                                 .put("app_version_code", BuildConfig.VERSION_CODE)
                                 .put("diagnostics_ready", diagnosticsSupported && identity.allowCommands && !LocalSafety.isStopped(this@TelemetryService))
                         }
-                        val desired = api.request("/v1/sync", JSONObject().put("report", report))
+                        val desired = api.request("/v1/sync", JSONObject().put("report", report), authorization = reportStamp)
                         commandsWaiting = desired.optBoolean("commands_waiting")
-                        SharingHistory.accepted(this@TelemetryService, desired)
+                        acknowledgement = desired
                         runCatching { AppUpdates.observe(this@TelemetryService,desired.optJSONObject("app_update"),desired.optString("server_version").takeIf { it.isNotBlank() },desired.optJSONObject("app_update_preparation")) }
                         identity.reconcileGpsEpoch(desired.getString("gps_epoch"))
                         deviceId()?.let { id -> runCatching { ConnectionPreferences.saveHousehold(this@TelemetryService, id, desired.optJSONObject("connection")) } }
-                        synchronized(actionsLock) { if (generation == actionGeneration)
-                            ManagementAgent.apply(this@TelemetryService, identity, desired.getLong("revision"), desired.getJSONObject("policy")) }
+                        synchronized(actionsLock) {
+                            if (generation == actionGeneration) {
+                                val policy = desired.getJSONObject("policy")
+                                ManagementAgent.apply(this@TelemetryService, identity, desired.getLong("revision"), policy)
+                                if (policy.optBoolean("lost_mode") && identity.allowCommands) stopCheckWakeup.trySend(Unit)
+                            }
+                        }
                     } }
                     // A new profile, lost mode or haste applies at once: wake the GPS pause and report the change soon.
                     val connection = connectionNow()
@@ -506,22 +601,36 @@ class TelemetryService : Service() {
                         else -> "Connected to your household"
                     }
                     status.value = status.value.copy(running = true, connected = true, text = detail, nextRetryAt = null, lastSent = System.currentTimeMillis())
+                    if (acknowledgement?.optBoolean("report_accepted", true) == true) {
+                        completedAt = System.currentTimeMillis() / 1000
+                        connectionWatch.completed()
+                    }
                 } catch (e: Exception) {
                     currentCoroutineContext().ensureActive()
                     retry.failed(elapsed(), e is HomeApiException && e.status == 401, connectionNow().intervals.commandCheckS * 1000L)
+                    val reason = when {
+                        e is HomeApiException && e.status == 401 -> SharingReason.AUTHENTICATION_FAILED
+                        e is HomeApiException -> SharingReason.REPORT_FAILED
+                        else -> SharingReason.CONNECTION_FAILED
+                    }
+                    withContext(Dispatchers.IO) { SharingHistory.observe(this@TelemetryService, progress) { issue(reason, false) } }
                     // Close keepalives during denial/backoff. This changes only Bungee's own socket.
                     disconnectPeer()
                     status.value = status.value.copy(running = true, connected = false,
                         text = if (e is HomeApiException && e.status == 401) "Authentication rejected · check pairing and phone/server clocks" else "Home unavailable · saved data waits for retry",
                         nextRetryAt = System.currentTimeMillis() + retry.nextAttempt - elapsed())
+                } finally {
+                    if (pollAt != null) withContext(Dispatchers.IO) {
+                        SharingHistory.finish(this@TelemetryService, progress, acknowledgement, pollAt, completedAt)
+                    }
                 }
             }
         }
-        return restartMode()
     }
-    private suspend fun disconnectPeer() = withContext(Dispatchers.IO) {
+    private suspend fun disconnectPeer(switched: Boolean = false) = withContext(Dispatchers.IO) {
         // HomeTunnel clears ownership in finally, even when the native teardown fails.
         try { HomeTunnel.disconnectOwned(tunnelOwner) } catch (_: Exception) { currentCoroutineContext().ensureActive() }
+        if (switched) SharingHistory.observe(this@TelemetryService, progress) { listOf(SharingReason.NETWORK_CHANGED) }
     }
     private fun notification(location: Boolean): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -547,7 +656,6 @@ class TelemetryService : Service() {
         val samples = mutableListOf<Location>()
         // After missed fixes a longer window lets a receiver without assistance data collect satellite ephemeris.
         val duration = when (mode) { "best_guess" -> 60_000L; "haste" -> 8_000L; else -> gpsHealth.windowMillis(25_000L) }
-        trace?.listened = true
         // Bounded to this window: the CPU must stay up to receive fixes and finish, even with no radio traffic.
         val wake = runCatching { getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Bungee:gps-sample").apply { setReferenceCounted(false); acquire(duration + 10_000L) } }.getOrNull()
         try {
@@ -580,7 +688,10 @@ class TelemetryService : Service() {
                     try {
                         ticket = PrivacySends.fence.reserve(stamp, { disclosureAllowed(epoch, command) }, { finish(null) })
                         PrivacySends.fence.checked(stamp, { disclosureAllowed(epoch, command) && !done.get() }) {
-                            try { manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 0L, 0f, listener, Looper.getMainLooper()) }
+                            try {
+                                manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 0L, 0f, listener, Looper.getMainLooper())
+                                trace?.listened = true
+                            }
                             catch (_: SecurityException) {
                                 // A previously accepted foreground type no longer proves GPS access.
                                 // Keep the connection alive and recheck eligibility on the next sample.
@@ -719,6 +830,7 @@ class TelemetryService : Service() {
     private suspend fun executeTracked(api: HomeApi, command: JSONObject, deadline: Long) = supervisorScope {
         val running = async { execute(api,command,deadline) }
         remoteAction = running
+        stopCheckWakeup.trySend(Unit)
         try { running.await() } catch (e: CancellationException) { currentCoroutineContext().ensureActive() }
         finally { if (remoteAction === running) remoteAction = null }
     }
@@ -897,9 +1009,7 @@ class TelemetryService : Service() {
         internal fun checkRunningService(): Boolean {
             val service = activeService ?: return false
             if (!status.value.running) return false
-            // A canceled worker can leave the foreground notification alive without a polling loop.
-            if (service.worker?.isActive == true && service.sampler?.isActive == true) service.checkPolling()
-            else service.stopSelf()
+            service.checkProgress()
             return true
         }
         fun requestPhotoUpload() { activeService?.connectionWakeup?.trySend(Unit) }

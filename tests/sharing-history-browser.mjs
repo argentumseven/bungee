@@ -9,9 +9,13 @@ import { phone } from "./support/phone.mjs";
 test("Recover sharing uses the main phone's last report and waits for an actual receipt", async t => {
   const f = await fixture(t), main = await phone(f, { profiles: true, name: "Household phone" });
   const sandbox = await phone(f, { primaryDeviceId: main.id, name: "Sandbox" });
-  const report = async (recovery_consent, gps_access) => {
+  const epoch = (await (await main.request("/v1/sync", { report: {} })).json()).sharing_epoch;
+  const report = async (recovery_consent, gps_access, recovering = false) => {
+    const now = Math.floor(Date.now() / 1000);
     const response = await main.request("/v1/sync", { report: {
-      recovery_consent, delivery: { gps_access, restart_allowed: false, reported_at: Math.floor(Date.now() / 1000) },
+      recovery_consent, delivery: { gps_access, restart_allowed: false, reported_at: now, last_fix_at: now - 300 },
+      sharing_epoch: epoch, sharing_health: { gps_access, last_poll_at: now - 16, last_cycle_at: now - 15,
+        queue_unavailable: false, connection_recovering: recovering, sampler_recovering: false },
     } });
     assert.equal(response.status, 200);
   };
@@ -27,6 +31,7 @@ test("Recover sharing uses the main phone's last report and waits for an actual 
   await page.getByRole("button", { name: /^Devices/ }).click();
   const button = page.getByRole("button", { name: "Recover sharing", exact: true });
   const details = page.locator("#sharing-recovery-details");
+  const health = details.locator(".sharing-title");
   await details.getByText(/Check Android Location/).waitFor();
   assert.equal(await button.isDisabled(), true, "unsupported phone");
   assert.equal((await main.request("/v1/telemetry", { battery: 55, charging: false, device_owner: false, capabilities: ["recover_sharing", "stop_all"] })).status, 200);
@@ -34,16 +39,31 @@ test("Recover sharing uses the main phone's last report and waits for an actual 
   await refresh();
   await details.getByText(/Approve Household commands/).waitFor();
   assert.equal(await button.isDisabled(), true);
+  await report(true, "background", true);
+  await refresh();
+  await health.getByText("Recovering").waitFor();
+  await report(true, "background");
+  await refresh();
+  await health.getByText("Healthy").waitFor();
+  f.sql("UPDATE devices SET last_contact=last_contact-50 WHERE id=?", [main.id]);
+  await refresh();
+  await health.getByText("Delayed check-in").waitFor();
   await report(true, "start_restricted");
   await refresh();
+  await health.getByText("Partially operational").waitFor();
   await details.getByText(/Android blocked GPS startup/).waitFor();
   await details.getByText(/Resume after restart/).waitFor();
   assert.equal(await button.isEnabled(), true);
   await page.locator(".sharing-recovery").screenshot({ path: "work/recover-sharing-desktop.png" });
+  await details.getByText("Check-ins and recovery details").click();
+  await details.getByText(/Previous completed cycle/).first().waitFor();
+  await details.getByText(/Last usable GPS fix/).waitFor();
+  await details.getByText("Check-ins and recovery details").click();
   await report(true, "disabled");
   await sandbox.request("/v1/commands", {});
   f.sql("UPDATE devices SET last_contact=last_contact-3600,management_report_at=management_report_at-3600 WHERE id=?", [main.id]);
   await refresh();
+  await health.getByText("Offline").waitFor();
   await details.getByText(/Main phone offline/).waitFor();
   await details.getByText(/Automatic GPS sharing is off/).waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
@@ -60,6 +80,9 @@ test("Recover sharing uses the main phone's last report and waits for an actual 
   await refresh();
   await page.locator(".command-row").filter({ hasText: result }).waitFor();
   assert.equal(await button.isEnabled(), true);
+  await details.getByText("Check-ins and recovery details").click();
+  await details.getByRole("button", { name: "View sharing history" }).click();
+  await page.getByRole("region", { name: "Sharing start and stop history" }).waitFor();
 });
 
 test("sharing timeline separates manual actions from crashes/errors and retains unknown stop times", async t => {

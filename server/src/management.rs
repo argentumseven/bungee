@@ -74,6 +74,8 @@ pub struct Report {
     #[serde(skip_serializing)]
     pub sharing_events: Vec<crate::sharing::Event>,
     pub sharing_events_dropped: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sharing_health: Option<SharingHealth>,
     pub runtime_sequence: Option<i64>,
     pub profile_fingerprint: Option<String>,
     pub foreground_user: Option<bool>,
@@ -177,6 +179,45 @@ pub struct DeliveryReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restart_allowed: Option<bool>,
 }
+fn valid_access(v: &str) -> bool {
+    [
+        "paused",
+        "disabled",
+        "permission_denied",
+        "provider_disabled",
+        "inactive_profile",
+        "start_restricted",
+        "needs_foreground_start",
+        "foreground",
+        "background",
+        "location_services_off",
+    ]
+    .contains(&v)
+}
+
+/// Latest checkpoints only. The event journal is the single source of historical reasons.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharingHealth {
+    last_poll_at: Option<i64>,
+    last_cycle_at: Option<i64>,
+    connection_recovering: bool,
+    sampler_recovering: bool,
+    gps_access: String,
+    queue_unavailable: bool,
+    power_save: Option<bool>,
+    background_restricted: Option<bool>,
+}
+impl SharingHealth {
+    fn valid(&self) -> bool {
+        valid_access(&self.gps_access)
+            && [self.last_poll_at, self.last_cycle_at]
+                .into_iter()
+                .flatten()
+                .all(|v| (1..=now() + 120).contains(&v))
+    }
+}
+
 impl DeliveryReport {
     fn valid(&self) -> bool {
         self.reported_at > 0
@@ -184,21 +225,7 @@ impl DeliveryReport {
             && self.queued_fixes <= 10080
             && self.dropped_fixes <= 9_007_199_254_740_991
             && self.pending_receipts <= 100
-            && self.gps_access.as_deref().is_none_or(|v| {
-                [
-                    "paused",
-                    "disabled",
-                    "permission_denied",
-                    "provider_disabled",
-                    "inactive_profile",
-                    "start_restricted",
-                    "needs_foreground_start",
-                    "foreground",
-                    "background",
-                    "location_services_off",
-                ]
-                .contains(&v)
-            })
+            && self.gps_access.as_deref().is_none_or(valid_access)
             && self.oldest_queued_at.is_none_or(|t| t > 0)
             && self.last_fix_at.is_none_or(|t| t > 0 && t <= now() + 120)
             && self.fix_failures.is_none_or(|n| n <= 1_000_000)
@@ -381,6 +408,9 @@ fn sync_report(app: &App, headers: &HeaderMap, body: &Bytes, id: &str) -> ApiRes
         ));
     }
     if !crate::sharing::valid(&r.sharing_events)
+        || r.sharing_health
+            .as_ref()
+            .is_some_and(|health| !health.valid())
         || r.sharing_events_dropped > 9_007_199_254_740_991
         || r.sharing_epoch
             .as_ref()
@@ -486,6 +516,21 @@ fn sync_report(app: &App, headers: &HeaderMap, body: &Bytes, id: &str) -> ApiRes
             [&id], |row| row.get(0),
         )?;
     }
+    let (sharing_epoch, floor, gps_floor): (String, i64, i64) = db.query_row(
+        "SELECT sharing_epoch,activity_floor,location_floor FROM devices WHERE id=?",
+        [&id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    if let Some(delivery) = r.delivery.as_mut() {
+        delivery.last_fix_at = delivery.last_fix_at.filter(|v| *v > gps_floor);
+    }
+    if r.sharing_epoch.as_deref() != Some(&sharing_epoch) {
+        // An offline installation may still have checkpoints from before an erasure.
+        r.sharing_health = None;
+    } else if let Some(health) = r.sharing_health.as_mut() {
+        health.last_poll_at = health.last_poll_at.filter(|v| *v >= floor);
+        health.last_cycle_at = health.last_cycle_at.filter(|v| *v >= floor);
+    }
     let changed = if ordered {
         db.execute(
         "UPDATE devices SET management_report=?,management_report_at=? WHERE id=? AND revoked=0",
@@ -528,7 +573,6 @@ fn sync_report(app: &App, headers: &HeaderMap, body: &Bytes, id: &str) -> ApiRes
     } else {
         vec![]
     };
-    let sharing_epoch = crate::sharing::epoch(&db, &id)?;
     // A held request can run as soon as this report confirms its profile in front.
     crate::profiles::observe_focus(&db, &id)?;
     crate::profiles::release_held(&db, &id)?;

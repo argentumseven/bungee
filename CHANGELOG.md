@@ -2,6 +2,15 @@
 
 Versions come from [`release.json`](release.json). Published APK assets include `build.json` with the exact source commit, version code, SHA-256 and signing certificate. Update the server before the matching phone app.
 
+## 1.1.31 — Android code 47
+
+Update the server first and then each phone profile. Open Bungee and start sharing if recovery after an update was off.
+
+- **Sharing health** shows whether each installation is checking in on schedule, recovering, partially operational or offline. Expand **Check-ins and recovery details** to see progress and recent interruptions.
+- A watchdog checks the existing connection and GPS loops independently. It respects deliberate waits, permission changes and local stops. A stalled worker can be replaced without changing the connection profile.
+- Recovery reasons wait in the local sharing history for an approved sync to the paired server. New fields require server support. No Google services, external probes or new Android permissions are needed.
+- Idle checks for emergency actions run every 30 seconds of awake time. An action signals the existing loop to switch to the two-second stop checks. See the [battery and endurance procedure](docs/RECOVERY_CONTROLS.md#seven-day-endurance-and-battery-check).
+
 ## 1.1.29 — Android code 45
 
 **Update the server, then the APK in every Android profile.** A 1.1.28 phone works with this server; it collects a released request one check-in later and its secondary profiles show no **Last check-in**.

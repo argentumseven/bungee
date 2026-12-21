@@ -254,9 +254,150 @@ pub fn reason(code: &str) -> Option<(&'static str, &'static str, &'static str)> 
             "No usable GPS fix for several minutes although location services were available",
         ),
         "gps_fix_restored" => ("gps_gap_ended", "system", "Usable GPS fixes resumed"),
+        "network_changed" => (
+            "sharing_health",
+            "system",
+            "Android switched the default network.",
+        ),
+        "network_unavailable" => (
+            "sharing_health",
+            "system",
+            "Android reported no network. Saved data will wait.",
+        ),
+        "network_available" => (
+            "sharing_health",
+            "system",
+            "Android reported a network again.",
+        ),
+        "power_save_on" => (
+            "sharing_health",
+            "system",
+            "Android Battery Saver turned on.",
+        ),
+        "power_save_off" => (
+            "sharing_health",
+            "system",
+            "Android Battery Saver turned off.",
+        ),
+        "background_restricted" => (
+            "sharing_health",
+            "system",
+            "Android restricted background work for Bungee.",
+        ),
+        "background_restored" => (
+            "sharing_health",
+            "system",
+            "Android lifted the background restriction on Bungee.",
+        ),
+        "connection_failed" => (
+            "sharing_health",
+            "error",
+            "The private connection failed. Bungee will retry with backoff.",
+        ),
+        "authentication_failed" => (
+            "sharing_health",
+            "error",
+            "The server rejected authentication. Check pairing and both clocks.",
+        ),
+        "report_failed" => (
+            "sharing_health",
+            "error",
+            "The server rejected a sharing request. Check server and app versions.",
+        ),
+        "sampler_failed" => (
+            "sharing_health",
+            "error",
+            "GPS sampling was interrupted. Bungee will retry.",
+        ),
+        "request_cancel" => (
+            "sharing_health",
+            "automatic",
+            "The connection stopped making progress. Bungee requested cancellation of the current exchange.",
+        ),
+        "worker_restart" => (
+            "sharing_health",
+            "automatic",
+            "Bungee is restarting the stalled connection worker.",
+        ),
+        "tunnel_rebuild" => (
+            "sharing_health",
+            "automatic",
+            "The replacement worker stalled. Bungee is rebuilding its private tunnel.",
+        ),
+        "sampler_restart" => (
+            "sharing_health",
+            "automatic",
+            "Bungee is restarting the stalled GPS sampler.",
+        ),
+        "service_restart" => (
+            "sharing_health",
+            "automatic",
+            "Recovery did not restore progress. Bungee is requesting a sharing service restart.",
+        ),
+        "recovery_deferred" => (
+            "sharing_health",
+            "error",
+            "The old worker has not finished. Recovery will wait to avoid overlapping work.",
+        ),
+        "connection_restored" => (
+            "sharing_health",
+            "automatic",
+            "Bungee completed a check-in after an interruption.",
+        ),
+        "sampler_restored" => (
+            "sharing_health",
+            "automatic",
+            "The GPS sampling loop completed again. A usable fix still depends on access and reception.",
+        ),
+        "gps_start_retry" => (
+            "sharing_health",
+            "automatic",
+            "Bungee retried GPS startup with existing permission.",
+        ),
+        "gps_start_restored" => (
+            "sharing_health",
+            "automatic",
+            "Android allowed Bungee to resume GPS.",
+        ),
+        "gps_start_blocked" => (
+            "sharing_health",
+            "error",
+            "Android still blocked GPS startup. Open Bungee to resume GPS.",
+        ),
         _ => return None,
     })
 }
+/// Bound dashboard reads by the recent event window. This is historical evidence, never
+/// an assertion about what the installation is doing while out of contact.
+pub fn last_interruption(db: &Connection, id: &str) -> rusqlite::Result<Value> {
+    let mut stmt = db.prepare_cached(
+        "SELECT reason,at,recorded_at FROM sharing_events WHERE device_id=? ORDER BY sequence DESC LIMIT 20",
+    )?;
+    let mut rows = stmt.query([id])?;
+    while let Some(row) = rows.next()? {
+        let code: String = row.get(0)?;
+        if let Some((kind, category, label)) = reason(&code)
+            && (kind == "stopped"
+                || (kind == "sharing_health" && category == "error")
+                || matches!(
+                    code.as_str(),
+                    "network_unavailable"
+                        | "worker_restart"
+                        | "sampler_restart"
+                        | "tunnel_rebuild"
+                        | "service_restart"
+                        | "start_restricted"
+                ))
+        {
+            return Ok(
+                json!({"manual":kind == "stopped" && category == "manual", "label":label,
+                "at":row.get::<_,Option<i64>>(1)?, "recorded_at":row.get::<_,i64>(2)?}),
+            );
+        }
+    }
+    Ok(Value::Null)
+}
+
 pub fn valid(events: &[Event]) -> bool {
     events.len() <= 20
         && events.iter().all(|e| {
@@ -331,7 +472,7 @@ pub fn erase(db: &Connection, id: &str) -> rusqlite::Result<()> {
     for member in crate::profiles::members(db, id)? {
         db.execute("DELETE FROM sharing_events WHERE device_id=?", [&member])?;
         db.execute(
-            "UPDATE devices SET sharing_epoch=? WHERE id=?",
+            "UPDATE devices SET sharing_epoch=?,management_report=json_remove(management_report,'$.sharing_health') WHERE id=?",
             params![token(), member],
         )?;
     }

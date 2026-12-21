@@ -33,8 +33,12 @@ class GpsJournal(private val db: GpsDatabase, private val cipher: GpsCipher) {
         const val MAX_DROPPED = 9_007_199_254_740_991L
         fun initialize(db: GpsDatabase) {
             db.execute("CREATE TABLE gps_points(sequence INTEGER PRIMARY KEY AUTOINCREMENT, observed_at INTEGER NOT NULL UNIQUE, payload BLOB NOT NULL)")
-            db.execute("CREATE TABLE gps_meta(id INTEGER PRIMARY KEY CHECK(id=1), queued INTEGER NOT NULL, dropped INTEGER NOT NULL, migrated INTEGER NOT NULL)")
-            db.execute("INSERT INTO gps_meta VALUES(1,0,0,0)")
+            db.execute("CREATE TABLE gps_meta(id INTEGER PRIMARY KEY CHECK(id=1), queued INTEGER NOT NULL, dropped INTEGER NOT NULL, migrated INTEGER NOT NULL, last_fix INTEGER NOT NULL DEFAULT 0)")
+            db.execute("INSERT INTO gps_meta VALUES(1,0,0,0,0)")
+        }
+        fun upgradeFromV1(db: GpsDatabase) {
+            db.execute("ALTER TABLE gps_meta ADD COLUMN last_fix INTEGER NOT NULL DEFAULT 0")
+            db.execute("UPDATE gps_meta SET last_fix=COALESCE((SELECT observed_at FROM gps_points ORDER BY sequence DESC LIMIT 1),0)")
         }
     }
     private fun number(value: Any) = (value as Number).toLong()
@@ -66,7 +70,7 @@ class GpsJournal(private val db: GpsDatabase, private val cipher: GpsCipher) {
         require(text.toByteArray(Charsets.UTF_8).size <= 1024)
         val inserted = db.execute("INSERT INTO gps_points(observed_at,payload) VALUES(?,?)", time, cipher.seal(time, text))
         check(inserted == 1)
-        db.execute("UPDATE gps_meta SET queued=queued+1 WHERE id=1")
+        db.execute("UPDATE gps_meta SET queued=queued+1,last_fix=? WHERE id=1", time)
         val count = number(db.query("SELECT queued FROM gps_meta WHERE id=1").single().single())
         check(count in 1..GpsBacklog.MAX_POINTS+1) { "Invalid GPS queue count" }
         if (count > GpsBacklog.MAX_POINTS) {
@@ -95,13 +99,15 @@ class GpsJournal(private val db: GpsDatabase, private val cipher: GpsCipher) {
         }
     }
     fun report(): JSONObject {
-        val meta = db.query("SELECT queued,dropped FROM gps_meta WHERE id=1").single()
+        val meta = db.query("SELECT queued,dropped,last_fix FROM gps_meta WHERE id=1").single()
         check(number(meta[0]) in 0..GpsBacklog.MAX_POINTS && number(meta[1]) in 0..MAX_DROPPED) { "Invalid GPS queue metadata" }
         val oldest = db.query("SELECT observed_at FROM gps_points ORDER BY observed_at LIMIT 1").firstOrNull()?.single()
-        return JSONObject().put("queued_fixes", number(meta[0])).put("dropped_fixes", number(meta[1])).put("oldest_queued_at", oldest ?: JSONObject.NULL)
+        return JSONObject().put("queued_fixes", number(meta[0])).put("dropped_fixes", number(meta[1])).put("oldest_queued_at", oldest ?: JSONObject.NULL).apply {
+            number(meta[2]).takeIf { it in 1..(System.currentTimeMillis() / 1000 + 60) }?.let { put("last_fix_at", it) }
+        }
     }
     fun clear() = db.transaction {
         db.execute("DELETE FROM gps_points")
-        db.execute("UPDATE gps_meta SET queued=0,dropped=0,migrated=1 WHERE id=1")
+        db.execute("UPDATE gps_meta SET queued=0,dropped=0,migrated=1,last_fix=0 WHERE id=1")
     }
 }

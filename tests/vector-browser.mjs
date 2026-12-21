@@ -34,7 +34,10 @@ test("the included overview renders with unreadable regional metadata and the do
  // The README lead capture uses the real bundled map, with only phone data simulated.
  const capabilities=['locate','best_guess','ring','ring_flash','flash','message','lock','stop_all','take_picture'];
  assert.equal((await p.request('/v1/telemetry',{battery:86,charging:false,device_owner:false,capabilities,gps_epoch:p.epoch,location:{latitude:33,longitude:-80,accuracy:12,observed_at:Math.floor(Date.now()/1000)}})).status,200);
- assert.equal((await p.request('/v1/sync',{report:{recovery_consent:true,foreground_user:true,camera:{armed:true,pending:0,status:'Ready',reported_at:Math.floor(Date.now()/1000)}}})).status,200);
+ const { sharing_epoch } = await (await p.request('/v1/sync', { report: {} })).json();
+ const at = Math.floor(Date.now()/1000);
+ assert.equal((await p.request('/v1/sync',{report:{recovery_consent:true,foreground_user:true,camera:{armed:true,pending:0,status:'Ready',reported_at:at},
+   sharing_epoch,sharing_health:{gps_access:'background',last_cycle_at:at-15,last_poll_at:at-16,connection_recovering:false,sampler_recovering:false,queue_unavailable:false}}})).status,200);
  await page.setViewportSize({width:1440,height:1050});await page.emulateMedia({colorScheme:'dark'});
  await page.getByRole('button',{name:/^Devices/}).click();
  await page.evaluate(()=>window.dispatchEvent(new Event('bungee:refresh')));

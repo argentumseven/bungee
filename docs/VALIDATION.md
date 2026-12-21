@@ -2,6 +2,20 @@
 
 The maintainer reports successful real-device operation. This record primarily covers automated checks and their limits; device/build-specific physical test results have not yet been recorded here, and an independent security audit is not documented. The [device procedure](RECOVERY_CONTROLS.md#physical-device-checks) covers camera/boot acceptance; [SAFETY.md](SAFETY.md) covers local recovery and removal.
 
+## 1.1.31 sharing watchdog and diagnostics
+
+The simulated seven-day check exercises the scheduling logic at 15, 60, 300 and 1,800 second command intervals. It observed zero watchdog interventions during healthy operation. It also checks that steady-state progress checkpoints are spaced at least 15 minutes apart. Separate tests cover suspended clocks, an overdue wait, stalled work, cancellation during a local stop, replacement ordering, the authentication cooldown, restricted GPS, journal upgrades and reloading saved diagnostic state.
+
+The simulation advances clocks on the host. It does not measure power or run Android's scheduler on a phone. Follow the [seven-day device procedure](RECOVERY_CONTROLS.md#seven-day-endurance-and-battery-check) to test sleep, radio changes, profile switching, process loss and energy use. A phone may remain offline while Android denies execution. The cause of an individual outage still requires evidence from that phone.
+
+| Local check | Result |
+| --- | --- |
+| Android | 192 JVM tests passed. The debug and minified unsigned release builds use version 1.1.31, code 47. Android lint reported zero errors, 55 warnings and one hint. The native transport race tests passed. The local signing check used a disposable test key. |
+| Privacy and permissions | The release APK's permission list matches the 1.1.30 release. The release runtime dependency report contains no Google Play services or Firebase SDK. Browser tests detected no third-party requests. |
+| Server | Locked build, formatting, Clippy, 26 Rust tests and the dashboard TLS check passed. |
+| Dashboard and API | The production web build, 39 helper tests and 158 API tests passed. The API suite covers signed reports, the health vocabulary, profile isolation, receipt ordering and erasure. All 46 Chromium checks passed. Two Firefox checks skipped because Firefox was unavailable. |
+| Host | 139 tests passed. Four checks skipped because of host tool or mount requirements. |
+
 ## 1.1.30 sharing recovery
 
 An approved foreground session can recover from process loss within the same boot and app version. Tests cover saved stops, no prior start, Android exit reasons, retry limits, stale polling with slow connection profiles, task cancellation, unreadable GPS queues, profile selection and location permissions. Server and browser tests use simulated phones to check command approval, expiry, cancellation, receipt display and desktop and mobile layouts.

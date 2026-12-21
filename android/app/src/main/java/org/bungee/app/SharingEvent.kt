@@ -32,6 +32,29 @@ enum class SharingReason(val kind: String, val category: String, val label: Stri
     LOCATE_FINISHED("locate_finished", "automatic", "Temporary GPS request completed"),
     LOCATE_ERROR("error", "error", "Temporary GPS request failed or was canceled"),
     UNEXPECTED_EXIT("stopped", "unknown", "Previous sharing session ended; cause and stop time unknown"),
+    // Fixed codes only. A server must advertise support before these events can leave the phone.
+    NETWORK_UNAVAILABLE("sharing_health", "system", "Android reported no network. Saved data will wait."),
+    NETWORK_AVAILABLE("sharing_health", "system", "Android reported a network again."),
+    NETWORK_CHANGED("sharing_health", "system", "Android switched the default network."),
+    POWER_SAVE_ON("sharing_health", "system", "Android Battery Saver turned on."),
+    POWER_SAVE_OFF("sharing_health", "system", "Android Battery Saver turned off."),
+    BACKGROUND_RESTRICTED("sharing_health", "system", "Android restricted background work for Bungee."),
+    BACKGROUND_RESTORED("sharing_health", "system", "Android lifted the background restriction on Bungee."),
+    CONNECTION_FAILED("sharing_health", "error", "The private connection failed. Bungee will retry with backoff."),
+    AUTHENTICATION_FAILED("sharing_health", "error", "The server rejected authentication. Check pairing and both clocks."),
+    REPORT_FAILED("sharing_health", "error", "The server rejected a sharing request. Check server and app versions."),
+    SAMPLER_FAILED("sharing_health", "error", "GPS sampling was interrupted. Bungee will retry."),
+    REQUEST_CANCEL("sharing_health", "automatic", "The connection stopped making progress. Bungee requested cancellation of the current exchange."),
+    WORKER_RESTART("sharing_health", "automatic", "Bungee is restarting the stalled connection worker."),
+    TUNNEL_REBUILD("sharing_health", "automatic", "The replacement worker stalled. Bungee is rebuilding its private tunnel."),
+    SAMPLER_RESTART("sharing_health", "automatic", "Bungee is restarting the stalled GPS sampler."),
+    SERVICE_RESTART("sharing_health", "automatic", "Recovery did not restore progress. Bungee is requesting a sharing service restart."),
+    RECOVERY_DEFERRED("sharing_health", "error", "The old worker has not finished. Recovery will wait to avoid overlapping work."),
+    CONNECTION_RESTORED("sharing_health", "automatic", "Bungee completed a check-in after an interruption."),
+    SAMPLER_RESTORED("sharing_health", "automatic", "The GPS sampling loop completed again. A usable fix still depends on access and reception."),
+    GPS_START_RETRY("sharing_health", "automatic", "Bungee retried GPS startup with existing permission."),
+    GPS_START_RESTORED("sharing_health", "automatic", "Android allowed Bungee to resume GPS."),
+    GPS_START_BLOCKED("sharing_health", "error", "Android still blocked GPS startup. Open Bungee to resume GPS."),
     // Device-state events: observations of Android settings, never actions taken by Bungee.
     AIRPLANE_MODE_ON("airplane_on", "system", "Airplane mode turned on; Android does not report who or what changed it"),
     AIRPLANE_MODE_OFF("airplane_off", "system", "Airplane mode turned off; Android does not report who or what changed it"),
@@ -95,13 +118,17 @@ object SharingEventJournal {
         if (rows.any { it.id == event.id }) return state
         rows.add(event)
         if (rows.size > CAPACITY) {
-            // Make room from what the server already has; only then sacrifice an unsent event.
+            // Never let a flapping network evict a pending stop, permission change or Android exit.
             val acknowledged = rows.indexOfFirst { !it.pending }
-            if (rows.removeAt(if (acknowledged >= 0) acknowledged else 0).pending) state.put("dropped", (state.optLong("dropped") + 1).coerceAtMost(9_007_199_254_740_991L))
+            val remove = if (acknowledged >= 0) acknowledged else rows.indexOfFirst { it.reason.kind == "sharing_health" }.coerceAtLeast(0)
+            if (rows.removeAt(remove).pending) state.put("dropped", (state.optLong("dropped") + 1).coerceAtMost(9_007_199_254_740_991L))
         }
         return replace(state, rows)
     }
-    fun pending(state: JSONObject, before: Long = Long.MAX_VALUE) = JSONArray(events(state).filter { it.pending && it.recordedAt <= before && (it.at == null || it.at <= before) }.take(BATCH).map { it.json() })
+    fun pending(state: JSONObject, before: Long = Long.MAX_VALUE, healthSupported: Boolean = false) = JSONArray(events(state).filter {
+        it.pending && (healthSupported || it.reason.kind != "sharing_health") &&
+            it.recordedAt <= before && (it.at == null || it.at <= before)
+    }.take(BATCH).map { it.json() })
     fun acknowledge(state: JSONObject, ids: Set<String>): JSONObject {
         val rows = events(state).map { if (it.id in ids) it.copy(pending = false) else it }
         // Keep every unsent event and only the newest few acknowledged ones.

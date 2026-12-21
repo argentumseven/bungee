@@ -2217,7 +2217,20 @@ select:not(:disabled):hover { border-color: var(--accent-border); }
   font-size: 12px;
   line-height: 1.55;
 }
-.sharing-recovery > div { flex: 1 1 240px; }
+.sharing-recovery > div { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+.sharing-state { font-weight: 650; }
+.sharing-state-danger { color: var(--danger); }
+.sharing-state-warning { color: var(--warning); }
+.sharing-state-green { color: var(--green); }
+.sharing-state-muted { color: var(--muted); }
+.sharing-state-accent { color: var(--accent); }
+.sharing-recovery .sharing-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-bottom: 5px; }
+.sharing-recovery .sharing-title strong { margin: 0; font-size: 14px; }
+.sharing-recovery .sharing-title span { padding: 2px 8px; border-radius: 6px; background: var(--surface); }
+.sharing-recovery details { margin: 10px 0; border-block: 1px solid var(--border); padding: 8px 0; }
+.sharing-recovery summary { cursor: pointer; color: var(--text); font-weight: 600; }
+.sharing-recovery details p { margin-top: 6px; }
+.sharing-recovery .history-link { padding: 5px 0; color: var(--accent); text-decoration: underline; background: transparent; font-size: inherit; }
 .sharing-recovery strong { display: block; color: var(--text); margin-bottom: 3px; }
 .sharing-recovery p + p { margin-top: 5px; }
 .sharing-recovery .primary { min-height: 44px; }

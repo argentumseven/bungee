@@ -134,6 +134,10 @@ Only a locally approved foreground start records a [recoverable session](RECOVER
 
 **Stop sharing** saves the stop, clears the session and cancels scheduled retries. Authenticate on the phone to **Resume sharing**. No server response can clear this stop. GPS/command withdrawal and local stop invalidate earlier capture/send stamps and cancel active reservations; bytes already sent may still reach home. A local-safety write failure keeps a process veto and surfaces Android force-stop guidance. Persistent storage failure still prevents guarantees after process death. GPS erasure uses a transactional server generation rather than a handset timestamp cutoff. See [the validation record](VALIDATION.md) for the precise limits and required physical tests.
 
+The sharing watchdog follows the same session rules. It checks local approval again after canceling the old task and before starting a replacement. A request cancellation addresses the original native reservation. A tunnel rebuild is limited to the sharing service's own peer. An operation that cannot be canceled must finish before its replacement starts.
+
+[Recovery diagnostics](SHARING_HISTORY.md#recovery-diagnostics) use fixed reason codes, times and status flags in the existing signed sync. An updated server must advertise support. The watchdog has no separate delivery channel, public connectivity endpoint, Google Play services dependency, new Android permission or battery exemption. The app never delays a local stop for a final upload.
+
 ## Removal and ownership
 
 Bungee's local recovery cancels pairing and active work, closes existing connections and checks ordinary administration deactivation rather than assuming the first removal request succeeded. Android device/profile ownership has different OS removal rules and is unsupported. A foreground-service task-manager Stop ends current execution; use Bungee local stop for a saved opt-out across boot/update. Android can require ordinary administration deactivation before offering force-stop or uninstall.

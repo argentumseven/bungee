@@ -53,7 +53,7 @@ A delayed, freshly signed receipt may reconcile a command retained by the server
 
 ## Status and acknowledgements
 
-- On unlock and during periodic recovery checks, a running service rechecks connectivity if disconnected or if the last poll is stale. The threshold is two command-check intervals or 90 seconds, whichever is longer. The normal retry floor and authentication cooldown still apply.
+- The [watchdog](RECOVERY_CONTROLS.md#how-the-watchdog-runs) distinguishes planned waits from stuck work. A wait overdue by 60 seconds gets a signal to recheck its deadline. Unlock alone leaves a future retry or sampling deadline in place. Active work uses awake time with separate budgets of 120 seconds for connection setup and polling, 240 seconds for commands and uploads and 150 seconds for sampling. After canceling a stuck request, Bungee allows another 60 seconds for progress.
 - GPS sampling and emergency stop polling retry transient failures independently. If the GPS queue cannot be read, the phone can still check in and refresh approved capabilities. Unreadable records stay on the phone. Missing queue counts are unknown.
 - The running service retries a blocked background GPS start at most once per minute when local sharing and Android permissions allow it. [Recover sharing](RECOVERY_CONTROLS.md#recover-sharing) can request an earlier check. A saved stop blocks recovery.
 - The app shows queued fixes, queue-capacity losses, last successful telemetry and approximate next retry, whether airplane mode is on, and, when Android location services are off, a button to open the location settings.

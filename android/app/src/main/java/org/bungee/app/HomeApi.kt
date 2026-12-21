@@ -9,6 +9,7 @@ import org.bungee.transport.Transport
 class HomeApiException(val status: Int) : Exception(when (status) { 401 -> "The server rejected this phone’s pairing. Use Retry saved pairing or check the saved device in the manager."; 423 -> "Another instance of this profile is connected. Stop the duplicate or reconnect its saved profile."; 428 -> "This app instance must reconnect before continuing."; 404 -> "The server could not find this request (HTTP 404). Check its version."; 429 -> "The server is busy; wait a moment and try again."; else -> "The server rejected the request (HTTP $status)." })
 
 class HomeApi(private val identity: Identity, val clock: HomeClock = HomeClock()) {
+    internal val requests = WorkerRequests()
     private val bundle get() = JSONObject(checkNotNull(identity.bundle) { "Not paired" })
     fun enroll(capabilities: List<String>) {
         val authorization = PrivacySends.fence.stamp()
@@ -66,12 +67,15 @@ class HomeApi(private val identity: Identity, val clock: HomeClock = HomeClock()
         check(HomeTunnel.appContained) { "The app-contained connection is unavailable" }
         val started = android.os.SystemClock.elapsedRealtime()
         val remaining = HomeRequestBudget.remaining(timeoutMillis, deadlineElapsed, started, path)
+        fun send(id: Long, budget: Long) = requests.exchange(id) {
+            Transport.exchangeRequest(id, path, bytes.toString(Charsets.UTF_8), headers.toString(), budget)
+        }
         val response = JSONObject(if (reservation == null) {
             DisclosureRequest(PrivacySends.fence, { Transport.reserveRequest() }, { Transport.cancelRequest(it) })
                 .exchange(authorization, { identity.requestsAllowed() }, { minOf(remaining, deadlineElapsed - android.os.SystemClock.elapsedRealtime()) }, maxMillis = HomeRequestBudget.maximum(path)) { request, budget ->
-                    Transport.exchangeRequest(request, path, bytes.toString(Charsets.UTF_8), headers.toString(), budget)
+                    send(request, budget)
                 }
-        } else Transport.exchangeRequest(reservation, path, bytes.toString(Charsets.UTF_8), headers.toString(), remaining))
+        } else send(reservation, remaining))
         val status = response.getInt("status")
         if (status == 428 && signed && path != "/v1/runtime" && runtimeRetry) {
             RuntimeLease.invalidate()

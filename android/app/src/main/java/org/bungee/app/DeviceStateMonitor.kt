@@ -72,7 +72,7 @@ object DeviceStateMonitor {
         val state = snapshot(context)
         delivery.put("location_services", state.locationServices ?: JSONObject.NULL)
         delivery.put("airplane_mode", state.airplane ?: JSONObject.NULL)
-        TelemetryService.gpsHealth.lastFixAt?.let { delivery.put("last_fix_at", it) }
+        // last_fix_at comes from the same transaction as the fix, including after process death.
         delivery.put("fix_failures", TelemetryService.gpsHealth.failures)
         return delivery
     }

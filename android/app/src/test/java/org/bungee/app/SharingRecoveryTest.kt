@@ -17,15 +17,13 @@ class SharingRecoveryTest {
     }
 
     @Test fun recoveryLeavesHealthyPollsAloneAndKeepsTheAuthenticationCooldown() {
-        assertFalse(SharingRecovery.needsPoll(true, 100, 90_099))
-        assertTrue(SharingRecovery.needsPoll(true, 100, 90_100))
-        assertTrue(SharingRecovery.needsPoll(false, 100, 101))
-        assertTrue(SharingRecovery.needsPoll(false, null, 101))
-        assertFalse(SharingRecovery.needsPoll(true, 100, 599_999, checkSeconds = 300))
-        assertTrue(SharingRecovery.needsPoll(true, 100, 600_100, checkSeconds = 300))
         val retry = DdilRetry { 1.0 }
         retry.attempted(100)
         retry.failed(100, authentication = true)
+        val watch = SharingWatchdog(connection = true)
+        watch.waiting(retry.nextAttempt)
+        assertNull(watch.inspect(90_100, 90_100, active = true))
+        assertNull(watch.inspect(900_100, 900_100, active = true))
         retry.networkChanged(90_100)
         assertEquals(900_100L, retry.nextAttempt)
     }

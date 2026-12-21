@@ -8,6 +8,19 @@ Update the server first, then install the matching signed phone app (1.1.30 or l
 
 ![Recover sharing with a GPS startup restriction and reboot recovery turned off](screenshots/recover-sharing.png)
 
+With version 1.1.31 on both ends, **Sharing health** uses the server's clock and each installation's own check-in interval. A connected companion can keep the phone reachable while the main installation is offline. Expand **Check-ins and recovery details** to see the most recent command check, previous completed cycle and last reported GPS fix when available. The current cycle can only report the previous one because it still has work to finish.
+
+| Status | What to check |
+| --- | --- |
+| Healthy | Recent check-ins and a completed cycle. Automatic GPS may be intentionally off or paused in a background profile. |
+| Delayed check-in | The expected interval has passed by 25% or 15 seconds, whichever is longer. Sleep or a slow connection can delay the next report. |
+| Partially operational | Some contact continues. Read the reason for a missing report, rejected request, GPS problem, storage issue or background restriction. |
+| Recovering | The phone reported an interrupted connection or GPS sampler. Look for the next completed cycle and the recovery outcome in **Sharing history**. |
+| Offline | No contact for two intervals or 90 seconds, whichever is longer. Open the phone locally if it remains offline. |
+| Unconfirmed | Wait for a full cycle or check the app and server versions. Older apps can still check in. |
+
+**Manually stopped** appears only for a reported past stop, with its time when known. A local stop takes effect immediately without a final network request. The dashboard learns about it on the next approved connection. **View sharing history** opens the timeline for the phone and all linked profiles.
+
 The timestamp shows when the server received the main phone's last status report. A connected companion cannot answer for an offline main phone. A request expires after five minutes or two command checks plus a minute, whichever is longer. The dashboard shows the expiry time when you send it. Use **Cancel** to withdraw a pending request or **Stop retries** after it has been offered. You can check the phone's receipt in **Recent commands**.
 
 | Last report or receipt | What happens next |
@@ -28,6 +41,26 @@ The phone can recover independently of the dashboard and **Household commands**.
 Android can restart the sharing service after process loss. If only the service ends, Bungee schedules one retry after 30 seconds, at most once per 15 minutes. A separate Android job checks every 15 minutes while the session is eligible. Android can delay these checks during sleep or refuse a background start. Opening Bungee on the unlocked phone retries an interrupted session. Use **Retry sharing now** to try again or **Stop sharing** to cancel recovery.
 
 The session applies to the same Android user, boot and app version. **Stop sharing**, the notification's **Stop sharing** action and local recovery all cancel retries. A user stop reported by Android clears the interrupted session. After a force-stop, open Bungee manually. Reconnecting after reboot or an update needs **Resume after restart** or the existing connection approval for theft photos. Automatic GPS recovery in the background requires automatic GPS sharing, precise location and **Allow all the time**. Otherwise the connection can return with GPS paused.
+
+### How the watchdog runs
+
+The two loops track their own work budgets. Android sleep does not count toward an active stall. An overdue scheduled wait gets a chance to finish before the watchdog intervenes. Failed connections keep the existing backoff and authentication cooldown. A completed GPS attempt with poor reception counts as progress.
+
+For a stalled connection, Bungee first cancels only the outstanding request if there is one. It can then replace the connection worker and, on another stall, reopen Bungee's own WireGuard peer. The GPS sampler gets its own replacement path. Bungee waits for the previous task to finish, rechecks local approval and permissions, and avoids duplicate work. Repeated stalls can trigger the existing service recovery path. If Android refuses a restart, open Bungee to resume. An uninterruptible native call can defer replacement until it returns or the process ends.
+
+The watchdog shares the emergency-stop loop, unlock and sampling callbacks, and the existing Android job. While idle, the loop waits up to 30 seconds of awake time. Starting an action signals the loop to check for urgent stops at the usual two-second interval. Monitoring adds no alarm, wake lock, location request, Internet connectivity test, push service or battery exemption. A recovery attempt and the small health fields in normal reports still have a cost. Battery impact needs measurement on the phone.
+
+### Seven-day endurance and battery check
+
+Use a spare phone and the paired test server. Keep the foreground notification visible. Use the same connection profile, GPS consent, permissions and battery settings for the baseline and candidate. Leave Google services absent. For a useful comparison, record the baseline before upgrading, or use a matched phone in parallel. Avoid downgrading a paired app or clearing its data.
+
+1. Compare matched unplugged, screen-off periods under similar radio and GPS conditions. Record elapsed time, battery percentage per hour, Bungee's background use, check-in count and GPS attempts. Repeat a quiet period several times. Keep fault-injection periods separate.
+2. Leave the phone locked overnight, including a prolonged idle period. Unlock it and check for a fresh report without duplicate services. Repeat on the slowest connection profile.
+3. Switch between Wi-Fi and cellular. Then leave the home server unreachable for several hours. Confirm bounded retries and check that the queued data and interruption history arrive on reconnect.
+4. Switch Android users. Compare main and companion health, then disable automatic GPS and verify that neither automatic nor dashboard recovery starts it.
+5. Withdraw precise or background access. Confirm that permitted check-ins continue and that missing access is explained. Restore permissions locally and check for recovery. Repeat with Battery Saver on.
+6. On a test installation, simulate a process crash separately from **Stop sharing** and Android force-stop. Only the interrupted approved session should try to return. Check Android's reported cause after reconnecting. Repeat a reboot with restart permission off and then on.
+7. Repeat the baseline under the same conditions. Review the entire week for unexplained gaps, repeated retries, duplicate notifications and additional background use. If available, compare per-app wakeups, GPS time and network bytes from local Android battery statistics. Keep raw logs on the device.
 
 ## Alarm
 

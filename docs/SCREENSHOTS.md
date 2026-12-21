@@ -1,6 +1,6 @@
 # Screenshots
 
-These captures come from the running Bungee web manager. The recovery dashboard and Recover sharing control use **1.1.30**. Earlier captures can show an older app version. Every capture uses the manager's dark appearance (the browser fixtures ask for a dark colour scheme; the manager follows the browser's or phone's light/dark setting). The browser fixtures use fictional household names, signed simulated phones, synthetic locations/GeoIP and either bundled or synthetic maps, disposable invitations and a synthetic camera-test image. They contain no real household records. The lead overview uses the actual bundled Natural Earth world map with a simulated GPS point; other map fixtures demonstrate rendering and local delivery, not real geography or the production map catalogue.
+These captures come from the running Bungee web manager. The recovery dashboard and Recover sharing control use **1.1.31**. Earlier captures can show an older app version. Every capture uses the manager's dark appearance (the browser fixtures ask for a dark colour scheme; the manager follows the browser's or phone's light/dark setting). The browser fixtures use fictional household names, signed simulated phones, synthetic locations/GeoIP and either bundled or synthetic maps, disposable invitations and a synthetic camera-test image. They contain no real household records. The lead overview uses the actual bundled Natural Earth world map with a simulated GPS point; other map fixtures demonstrate rendering and local delivery, not real geography or the production map catalogue.
 
 Mobile captures show the **web manager at a 390-pixel viewport**, not the Android app. Notification previews are in-app illustrations. These screenshots do not establish physical Android camera, background-service or profile-switch behavior.
 
@@ -33,7 +33,7 @@ Full-page overview with dated status, saved position and recovery controls.
 
 ### Recover sharing
 
-The main phone’s last GPS status, reboot preference and recovery command in 1.1.30.
+The main phone’s sharing health, GPS status, reboot preference and recovery command in 1.1.31.
 
 ![Recover sharing in the Bungee web manager](screenshots/recover-sharing.png)
 

@@ -3,6 +3,7 @@ import type { CameraReport } from "./cameraProtection";
 import type { Reported } from "./connectionProfile";
 import { current, elapsed, interval, type Freshness } from "./freshness.ts";
 import type { Focus } from "./profileQueue.ts";
+import { sharingHealth, type HealthInstallation } from "./sharingHealth.ts";
 
 type ProfileManagement = {
   foreground_user?: boolean | null;
@@ -29,9 +30,9 @@ export type ProfileAgent = {
   /** Why this installation's newest report was refused, if it was. */
   report_error?: string | null;
   report_error_at?: number | null;
-} & Freshness;
+} & Freshness & HealthInstallation;
 
-export type PhoneProfiles = Pick<ProfileAgent, "id" | "name" | "last_seen" | "last_contact" | "management" | "management_report_at" | "duplicate_blocked_at" | "contact_window_s" | "check_interval_s">
+export type PhoneProfiles = HealthInstallation & Pick<ProfileAgent, "id" | "name" | "last_seen" | "last_contact" | "management" | "management_report_at" | "duplicate_blocked_at" | "contact_window_s" | "check_interval_s">
   & Partial<Pick<ProfileAgent, "enrolled" | "revoked">> & {
   profiles_enabled?: boolean;
   main_profile_name?: string | null;
@@ -69,6 +70,11 @@ export function ProfileDot({ phone, now }: { phone: ConnectionRecord; now: numbe
 export function ConnectionBadge({ phone, now = Date.now() / 1000 }: { phone: ConnectionRecord; now?: number }) {
   const state = phoneConnection(phone, now);
   return <span className={`connection-badge ${state.tone}`}><ProfileDot phone={phone} now={now} />{state.label}</span>;
+}
+
+export function HealthLabel({ phone, now }: { phone: HealthInstallation; now: number }) {
+  const state = sharingHealth(phone, now);
+  return <span className={`sharing-state sharing-state-${state.tone}`} title={state.detail}>{state.label}</span>;
 }
 
 export const profileName = (phone: PhoneProfiles, id: string) =>
@@ -120,6 +126,7 @@ export function PhoneHeader({ phone, children, networkLabel, now }: {
       {phone.profiles_enabled ? <div><dt>Active Android profile</dt><dd>{focusLabel(phone, now)}</dd></div>
         : <div><dt>Last contact</dt><dd>{date(phone.last_contact ?? phone.last_seen)}</dd></div>}
       <div><dt>Check-ins</dt><dd>{checkIns(phone, now)}</dd></div>
+      {!phone.profiles_enabled && <div><dt>Sharing health</dt><dd><HealthLabel phone={phone} now={now} /></dd></div>}
       {networkLabel && <div><dt>Last reported network</dt><dd>{networkLabel}</dd></div>}
       <div><dt>{phone.profiles_enabled ? "Main profile status received" : "Phone status received"}</dt><dd>{date(phone.last_seen)}</dd></div>
     </dl>
@@ -134,7 +141,7 @@ export function PhoneHeader({ phone, children, networkLabel, now }: {
           ? "Background" : "Not active";
         return <li key={profile.id}>
           <strong>{profileName(phone, profile.id)}{profile.id === phone.id && <small className="profile-role">Main</small>}
-            <small className="profile-checkin">{lastCheckIn(profile, now)}</small></strong>
+            <small className="profile-checkin">{lastCheckIn(profile, now)} · <HealthLabel phone={profile} now={now} /></small></strong>
           <span className={state === "Active" ? "profile-active" : "profile-focus-state"}>{state}</span>
           <ConnectionBadge phone={{ ...profile, profiles: undefined }} now={now} />
         </li>;

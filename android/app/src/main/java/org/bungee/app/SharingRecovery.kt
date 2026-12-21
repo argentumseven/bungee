@@ -54,9 +54,6 @@ internal class SharingRecovery {
     }
 
     companion object {
-        fun needsPoll(connected: Boolean, lastPoll: Long?, now: Long, checkSeconds: Int = 15) =
-            !connected || lastPoll == null || now - lastPoll >= maxOf(90_000L, checkSeconds * 2_000L)
-
         fun receipt(access: String, queueUploadFailed: Boolean = false) = "Check-in accepted. " + when (access) {
             "disabled" -> "Automatic GPS sharing is off. Enable it on the phone to resume."
             "permission_denied" -> "Grant precise location on the phone to resume GPS."

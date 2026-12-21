@@ -307,8 +307,12 @@ test("dashboard browser: sign in, enrollment, navigation, and mobile layout", as
       },
     );
     assert.equal(uploaded.status, 200);
+    const { sharing_epoch } = await phoneRequest("/v1/sync", { report: {} });
+    phone.health = { sharing_epoch, sharing_health: { gps_access: "background", last_cycle_at: Number(time) - 15,
+      last_poll_at: Number(time) - 16, connection_recovering: false, sampler_recovering: false, queue_unavailable: false } };
     await phoneRequest("/v1/sync", {
       report: {
+        ...phone.health,
         owner: false,
         consent: false,
         recovery_consent: true,
@@ -345,7 +349,7 @@ test("dashboard browser: sign in, enrollment, navigation, and mobile layout", as
     for (const theme of ["light", "dark"]) {
       await appearance.selectOption(theme);
       await assertTheme(theme);
-      await assertReadable([".phone-hero h2", ".phone-facts dt", ".phone-hero .connection-badge", ".network-card p", ".private-map-status", ".primary", ".nav-item.active"]);
+      await assertReadable([".phone-hero h2", ".phone-facts dt", ".phone-hero .connection-badge", ".sharing-title .sharing-state", ".network-card p", ".private-map-status", ".primary", ".nav-item.active"]);
     }
     await appearance.selectOption("system");
     await assertTheme("dark");
@@ -499,7 +503,7 @@ test("dashboard browser: sign in, enrollment, navigation, and mobile layout", as
     await page.getByRole("button",{name:"Device care",exact:true}).click();
     const protection = page.getByRole("list",{name:"Theft-photo protection by Android profile"});
     await protection.getByText("Off on the phone",{exact:true}).waitFor();
-    await phoneRequest("/v1/sync",{report:{revision:saved.revision,recovery_consent:true,lost_mode_active:true,camera:{enabled:true,armed:true,pending:0,dropped:0,status:"Armed · synthetic fixture report",reported_at:Math.floor(Date.now()/1000)}}});
+    await phoneRequest("/v1/sync",{report:{...phone.health,revision:saved.revision,recovery_consent:true,lost_mode_active:true,camera:{enabled:true,armed:true,pending:0,dropped:0,status:"Armed · synthetic fixture report",reported_at:Math.floor(Date.now()/1000)}}});
     await page.evaluate(() => window.dispatchEvent(new Event("bungee:refresh")));
     await protection.getByText("Armed",{exact:true}).waitFor();
     await protection.getByText("Armed · synthetic fixture report.",{exact:true}).waitFor();

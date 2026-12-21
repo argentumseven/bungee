@@ -15,7 +15,7 @@ test("circumstances read as plain language and never invent a cause", () => {
 });
 
 test("every phone event kind and audit action the server sends has a readable title", () => {
-  for (const kind of ["started", "stopped", "gps_enabled", "gps_disabled", "error", "locate_started", "locate_finished", "airplane_on", "airplane_off", "location_off", "location_on", "permission_lost", "permission_restored", "gps_gap", "gps_gap_ended"]) assert.ok(phoneKinds[kind], kind);
+  for (const kind of ["started", "stopped", "gps_enabled", "gps_disabled", "error", "locate_started", "locate_finished", "airplane_on", "airplane_off", "location_off", "location_on", "permission_lost", "permission_restored", "gps_gap", "gps_gap_ended", "sharing_health"]) assert.ok(phoneKinds[kind], kind);
   assert.equal(auditTitle("activity.purged"), "Activity log purged");
   assert.equal(auditTitle("something.new_action"), "something · new action");
 });

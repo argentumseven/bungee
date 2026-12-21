@@ -241,6 +241,20 @@ fn valid_age(days: Option<i64>) -> bool {
     days.is_none_or(|d| (1..=MAX_AGE_DAYS).contains(&d))
 }
 
+fn trim_checkpoints(db: &Connection, device: Option<&str>, cutoff: i64) -> rusqlite::Result<()> {
+    for path in [
+        "$.sharing_health.last_poll_at",
+        "$.sharing_health.last_cycle_at",
+    ] {
+        db.execute(
+            "UPDATE devices SET management_report=json_remove(management_report,?1)
+             WHERE (?2 IS NULL OR id=?2) AND json_extract(management_report,?1)<?3",
+            params![path, device, cutoff],
+        )?;
+    }
+    Ok(())
+}
+
 /// Remove activity. Without `older_than_days` everything in scope goes and each affected
 /// phone's event generation rotates, so events still queued on a phone cannot restore it.
 /// With an age only older rows go; a per-phone floor stops late old events being stored again.
@@ -278,6 +292,7 @@ pub async fn purge(
         for member in &members {
             match cutoff {
                 Some(cutoff) => {
+                    trim_checkpoints(&tx, Some(member), cutoff)?;
                     phone_removed += tx.execute(
                         "DELETE FROM sharing_events WHERE device_id=? AND COALESCE(at,recorded_at)<?",
                         params![member, cutoff],
@@ -291,7 +306,7 @@ pub async fn purge(
                     phone_removed +=
                         tx.execute("DELETE FROM sharing_events WHERE device_id=?", [member])?;
                     tx.execute(
-                        "UPDATE devices SET sharing_epoch=? WHERE id=?",
+                        "UPDATE devices SET sharing_epoch=?,management_report=json_remove(management_report,'$.sharing_health') WHERE id=?",
                         params![token(), member],
                     )?;
                 }
@@ -596,6 +611,7 @@ pub fn maintain(app: &App, tick: u64) -> ApiResult<()> {
     }
     if activity_days > 0 {
         let cutoff = now() - activity_days * 86_400;
+        trim_checkpoints(&db, None, cutoff)?;
         removed += db.execute("DELETE FROM audit WHERE at<?", [cutoff])?;
         removed += db.execute(
             "DELETE FROM sharing_events WHERE COALESCE(at,recorded_at)<?",

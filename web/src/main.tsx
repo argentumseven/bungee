@@ -45,7 +45,7 @@ import {
 } from "./PrivateMap";
 import { DeviceRecords } from "./DeviceRecords";
 import { DeviceCare } from "./DeviceCare";
-import { PhoneHeader, ProfileDot, ConnectionBadge, focusLabel, phoneConnection, profileName, type PhoneProfiles, type ProfileAgent } from "./PhoneStatus";
+import { PhoneHeader, ProfileDot, ConnectionBadge, HealthLabel, focusLabel, phoneConnection, profileName, type PhoneProfiles, type ProfileAgent } from "./PhoneStatus";
 import { current } from "./freshness";
 import { heldLabel, heldToast, requestTiming } from "./profileQueue";
 import { MainProfileChoice, ProfileSetup } from "./ProfileSetup";
@@ -693,6 +693,7 @@ function App() {
                 <div className="phone-card-heading"><Smartphone size={24} /><h2>{d.name}</h2><ConnectionBadge phone={d} now={serverNow()} /></div>
                 <dl>
                   <div><dt>Battery</dt><dd>{d.telemetry ? `${d.telemetry.battery}%${d.telemetry.charging ? " · charging" : ""}` : "Not reported"}</dd></div>
+                  <div><dt>{d.profiles_enabled ? "Main sharing health" : "Sharing health"}</dt><dd><HealthLabel phone={d} now={serverNow()} /></dd></div>
                   <div><dt>Network</dt><dd>{connectionLabel(d)}{d.management?.connection_health?.signal_dbm != null && ` · ${d.management.connection_health.signal_dbm} dBm`}</dd></div>
                   <div><dt>{d.profiles_enabled ? "Active Android profile" : "Last contact"}</dt><dd>{d.profiles_enabled ? focusLabel(d, serverNow()) : ago(d.last_contact ?? d.last_seen)}</dd></div>
                 </dl>
@@ -759,6 +760,7 @@ function App() {
                     <button className="stop-actions" disabled={busy || !device?.enrolled || !device.capabilities.includes("stop_all")} onClick={() => send("stop_all")}><VolumeX size={18}/> Stop all Bungee actions <small>Stop sound, flash and remote GPS; clear messages and lost mode</small></button>
                     <p className="fine">A stop waits for the phone to connect. It cancels outstanding commands. It cannot unlock Android after a screen lock has already happened.</p>
                     <SharingRecovery phone={device} busy={busy} now={serverNow()} onRecover={() => send("recover_sharing")}
+                      onHistory={() => { setTrackingTab("Sharing history"); setPage("Tracking"); }}
                       pending={commands.some(c => c.device_id === device?.id && c.kind === "recover_sharing" && ["pending", "delivered"].includes(c.status))} />
                     <p className="fine">Refresh location makes a temporary GPS request even when automatic GPS sharing is off. Approved recovery commands and location permission are required. A locally stopped or offline app must reconnect before it can receive the request.</p>
                     {device.profiles_enabled && <div className="command-target">

@@ -19,7 +19,7 @@ object GpsStorage {
         if (helper == null) helper = Helper(context.applicationContext)
         AndroidDatabase(helper!!.writableDatabase)
     }
-    private class Helper(context: Context) : SQLiteOpenHelper(context, "gps-journal.sqlite3", null, 1) {
+    private class Helper(context: Context) : SQLiteOpenHelper(context, "gps-journal.sqlite3", null, 2) {
         override fun onConfigure(db: SQLiteDatabase) {
             super.onConfigure(db)
             db.execSQL("PRAGMA synchronous=FULL")
@@ -28,7 +28,10 @@ object GpsStorage {
             }
         }
         override fun onCreate(db: SQLiteDatabase) = GpsJournal.initialize(AndroidDatabase(db))
-        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = error("Unsupported GPS journal version; original database preserved")
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            check(oldVersion == 1 && newVersion == 2) { "Unsupported GPS journal version" }
+            GpsJournal.upgradeFromV1(AndroidDatabase(db))
+        }
     }
     private class AndroidDatabase(private val db: SQLiteDatabase) : GpsDatabase {
         override fun execute(sql: String, vararg args: Any): Int = db.compileStatement(sql).use { statement ->
@@ -38,7 +41,7 @@ object GpsStorage {
                 is String -> statement.bindString(i+1, value)
                 else -> error("Unsupported GPS bind value")
             } }
-            if (sql.startsWith("CREATE")) { statement.execute(); 0 }
+            if (sql.startsWith("CREATE") || sql.startsWith("ALTER")) { statement.execute(); 0 }
             else if (sql.startsWith("INSERT")) { if (statement.executeInsert() == -1L) 0 else 1 }
             else statement.executeUpdateDelete()
         }

@@ -202,6 +202,10 @@ pub async fn devices(State(app): State<App>, headers: HeaderMap) -> ApiResult<Js
     // Freshness follows each installation's own check-in interval.
     for row in &mut rows {
         let check = crate::profiles::check_interval(&db, row["id"].as_str().unwrap_or_default())?;
+        if row["enrolled"] == true && row["revoked"] == false {
+            row["last_interruption"] =
+                crate::sharing::last_interruption(&db, row["id"].as_str().unwrap_or_default())?;
+        }
         row["check_interval_s"] = json!(check);
         row["contact_window_s"] = json!(crate::profiles::contact_window(check));
     }
@@ -615,6 +619,7 @@ pub(crate) fn erase_history(
 pub(crate) fn reset_gps(db: &rusqlite::Connection, id: &str, cutoff: i64) -> rusqlite::Result<()> {
     db.execute("UPDATE devices SET history_revision=history_revision+1,gps_epoch=?,
         location_floor=MAX(location_floor,COALESCE(json_extract(last_location,'$.observed_at'),0),?),
+        management_report=json_remove(management_report,'$.delivery.last_fix_at'),
         last_location=NULL WHERE id=?", params![token(),cutoff,id])?;
     Ok(())
 }
@@ -911,7 +916,7 @@ pub async fn poll(
     )?;
     let epoch = crate::profiles::gps_epoch(&db, &id)?;
     Ok(Json(
-        json!({"commands":list,"supports_sharing_recovery":!companion,"diagnostics_supported":true,"profile_focus_supported":true,"profile_gps_supported":true,"camera_opt_in_supported":true,"connection_policy_supported":true,"gps_epoch":epoch,"photo_epoch":db.query_row("SELECT photo_epoch FROM devices WHERE id=?",[&id],|r|r.get::<_,String>(0))?,"server_time":now()}),
+        json!({"commands":list,"supports_sharing_recovery":!companion,"supports_sharing_health":true,"diagnostics_supported":true,"profile_focus_supported":true,"profile_gps_supported":true,"camera_opt_in_supported":true,"connection_policy_supported":true,"gps_epoch":epoch,"photo_epoch":db.query_row("SELECT photo_epoch FROM devices WHERE id=?",[&id],|r|r.get::<_,String>(0))?,"server_time":now()}),
     ))
 }
 #[derive(Deserialize)]
