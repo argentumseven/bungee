@@ -15,6 +15,7 @@ use std::{
 use tokio::sync::Semaphore;
 static READERS: Semaphore = Semaphore::const_new(2);
 const READ_TIME: Duration = Duration::from_secs(5);
+const COUNT_TIME: Duration = Duration::from_secs(1);
 struct CancelRead(Arc<AtomicBool>);
 impl Drop for CancelRead {
     fn drop(&mut self) {
@@ -36,6 +37,8 @@ pub struct HistoryQuery {
     pub(crate) daily: Option<String>,
     pub(crate) timezone: Option<String>,
     pub(crate) tolerance: Option<i64>,
+    /// Also report how many records the lookup has from `before` on, so progress can be shown.
+    pub(crate) total: Option<bool>,
 }
 impl HistoryQuery {
     pub(crate) fn source_filter(&self) -> ApiResult<String> {
@@ -140,6 +143,7 @@ fn read_history(
     db.execute_batch(
         "PRAGMA query_only=ON; PRAGMA cache_size=-2048; PRAGMA temp_store=FILE; BEGIN DEFERRED;",
     )?;
+    let count_stop = stop.clone();
     db.progress_handler(
         2000,
         Some(move || stop.load(Ordering::Relaxed) || Instant::now() >= deadline),
@@ -211,19 +215,38 @@ fn read_history(
     };
     let more = rows.len() > limit;
     rows.truncate(limit);
+    let rows_read = rows.len();
     let next = if more {
         rows.last()
             .and_then(|r| r[if kind != "state" { "observed_at" } else { "id" }].as_i64())
     } else {
         None
     };
+    let mut page =
+        json!({"kind":kind,"records":rows,"next_before":next,"from":query.from,"to":query.to});
+    if query.total == Some(true) {
+        page["total"] = if next.is_none() {
+            json!(rows_read)
+        } else {
+            // The total only informs. Counting an enormous history must not cost the page itself.
+            let limit = deadline.min(Instant::now() + COUNT_TIME);
+            db.progress_handler(
+                2000,
+                Some(move || count_stop.load(Ordering::Relaxed) || Instant::now() >= limit),
+            );
+            let before = query.before.unwrap_or(i64::MAX);
+            json!(
+                recurrence
+                    .count(&db, id, kind, query.from, query.to, before, &filter)
+                    .unwrap_or(None)
+            )
+        };
+    }
     if crate::export::live_revision(app, headers, id)? != revision {
         return Err(Error(
             StatusCode::CONFLICT,
             "History changed; retry the query",
         ));
     }
-    Ok(Json(
-        json!({"kind":kind,"records":rows,"next_before":next,"from":query.from,"to":query.to}),
-    ))
+    Ok(Json(page))
 }

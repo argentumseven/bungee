@@ -128,7 +128,7 @@ test("a range too large to load says so and can be continued", async t => {
   const page = await dashboard(t, f);
   await page.getByRole("table").waitFor();
   await page.getByRole("button", { name: "Show all saved history", exact: true }).click();
-  await page.getByText(/Only the newest 10,000 records of this range are loaded/).waitFor();
+  await page.getByText(/Only the newest 10,000 of 10,050 records of this range are loaded/).waitFor();
   assert.equal(await page.getByText(/Showing every saved record in this range/).count(), 0);
   await page.getByRole("button", { name: "Load earlier records", exact: true }).click();
   await page.getByText(/Showing every saved record in this range/).waitFor();
@@ -145,14 +145,14 @@ test("a slow lookup shows that it is working, and a dead connection ends in an e
   await page.route("**/api/devices/*/history?*", route => route.request().url().includes("before=") ? undefined : route.continue());
   await page.getByRole("button", { name: "Show all saved history", exact: true }).click();
   const loading = page.locator(".history-loading[role=status]");
-  await loading.getByText(/1,000 records so far/).waitFor();
+  await loading.getByText(/1,000 of 2,500 records/).waitFor();
   assert.equal(await loading.locator("svg.spin").count(), 1);
   assert.equal(await page.getByText(/Showing every saved record in this range/).count(), 0);
   await page.clock.fastForward(31000);
   await page.getByRole("alert").getByText(/did not answer within 30 seconds/).waitFor();
   assert.equal(await page.locator(".history-loading").count(), 0);
   // What did arrive stays on the page, is labelled as partial, and can be continued.
-  await page.getByText(/Only the newest 1,000 records of this range are loaded/).waitFor();
+  await page.getByText(/Only the newest 1,000 of 2,500 records of this range are loaded/).waitFor();
   await page.unroute("**/api/devices/*/history?*");
   await page.getByRole("button", { name: "Load earlier records", exact: true }).click();
   await page.getByText(/of 2,500 loaded records/).waitFor();

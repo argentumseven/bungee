@@ -40,3 +40,15 @@ test('CSV restore is bounded, validated, idempotent, attributed and cannot overw
  await f.admin(`/api/devices/${p.id}/history`,'DELETE');await f.stop();await f.launch();
  assert.equal((await (await f.admin('/api/devices')).json()).devices.find(d=>d.id===p.id).last_location,null,'explicit erasure never restored by migration');
 });
+test('a lookup reports how many records it has only when asked, from the page on',async t=>{
+ const f=await fixture(t),p=await phone(f);
+ for(let i=0;i<7;i++)f.sql("INSERT INTO location_history(device_id,observed_at,received_at,latitude,longitude,accuracy,source) VALUES(?,?,?,33,-80,10,?)",[p.id,600+i*60,600,i%2?'haste':'passive']);
+ const read=async query=>(await (await f.admin(`/api/devices/${p.id}/history?from=600&to=900&${query}`)).json());
+ assert.equal('total' in await read('limit=2'),false);
+ const first=await read('limit=2&total=true');assert.equal(first.total,6);
+ assert.equal((await read(`limit=2&total=true&before=${first.next_before}`)).total,4);
+ assert.equal((await read('limit=50&total=true')).total,6);
+ assert.equal((await read('limit=1&total=true&source=haste')).total,3);
+ assert.equal((await read('limit=1&total=true&every=120')).total,3);
+ assert.equal((await read('limit=1&total=true&kind=network')).total,0);
+});

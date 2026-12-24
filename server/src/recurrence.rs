@@ -11,6 +11,14 @@ pub struct Recurrence {
     pub timezone: Option<String>,
     pub tolerance: Option<i64>,
 }
+/// Table, time column and paging key of one kind of history.
+fn columns(kind: &str) -> (&'static str, &'static str, &'static str) {
+    match kind {
+        "locations" => ("location_history", "observed_at", "observed_at"),
+        "network" => ("network_history", "observed_at", "observed_at"),
+        _ => ("state_history", "received_at", "id"),
+    }
+}
 impl Recurrence {
     pub fn validate(&self, from: i64, to: i64) -> ApiResult<()> {
         if self.every.is_some_and(|v| !(60..=86400).contains(&v))
@@ -48,6 +56,41 @@ impl Recurrence {
         }
         Ok(())
     }
+    /// How many records a lookup returns from `before` on, across all its pages. Daily lookups have
+    /// at most one record a day and fit one page, so they are not counted.
+    #[allow(clippy::too_many_arguments)]
+    pub fn count(
+        &self,
+        db: &Connection,
+        id: &str,
+        kind: &str,
+        from: i64,
+        to: i64,
+        before: i64,
+        filter: &str,
+    ) -> rusqlite::Result<Option<i64>> {
+        if self.daily.is_some() {
+            return Ok(None);
+        }
+        let (table, clock, key) = columns(kind);
+        let rows =
+            format!("FROM {table} WHERE device_id=?1 AND {clock}>=?2 AND {clock}<=?3 {filter}");
+        if let Some(every) = self.every {
+            return db
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM (SELECT MAX({key}) AS selected {rows} GROUP BY ({clock}-?2)/?4) WHERE selected<?5"),
+                    params![id, from, to, every, before],
+                    |r| r.get(0),
+                )
+                .map(Some);
+        }
+        db.query_row(
+            &format!("SELECT COUNT(*) {rows} AND {key}<?4"),
+            params![id, from, to, before],
+            |r| r.get(0),
+        )
+        .map(Some)
+    }
     // Select before pagination, so a bucket or daily slot cannot reappear on another page.
     #[allow(clippy::too_many_arguments)]
     #[cfg(test)]
@@ -75,13 +118,7 @@ impl Recurrence {
         limit: usize,
         filter: &str,
     ) -> ApiResult<Option<Vec<i64>>> {
-        let (table, clock, key) = if kind == "locations" {
-            ("location_history", "observed_at", "observed_at")
-        } else if kind == "network" {
-            ("network_history", "observed_at", "observed_at")
-        } else {
-            ("state_history", "received_at", "id")
-        };
+        let (table, clock, key) = columns(kind);
         if let Some(every) = self.every {
             let sql = format!(
                 "SELECT selected FROM (SELECT MAX({key}) AS selected FROM {table} WHERE device_id=?1 AND {clock}>=?2 AND {clock}<=?3 {filter} GROUP BY ({clock}-?2)/?4) WHERE selected<?5 ORDER BY selected DESC LIMIT ?6"
@@ -184,6 +221,12 @@ mod tests {
                 .unwrap(),
             vec![120]
         );
+        let count =
+            |r: &Recurrence, before| r.count(&db, "p", "locations", 0, 1000, before, "").unwrap();
+        assert_eq!(count(&interval, i64::MAX), Some(3));
+        assert_eq!(count(&interval, 410), Some(1));
+        assert_eq!(count(&Recurrence::default(), i64::MAX), Some(5));
+        assert_eq!(count(&Recurrence::default(), 410), Some(3));
         let r = Recurrence {
             daily: Some("02:30".into()),
             timezone: Some("America/New_York".into()),
