@@ -8,6 +8,7 @@ Versions come from [`release.json`](release.json). Published APK assets include 
 
 - **GPS history left out movement inside the chosen time range.** The map drew only the 200 newest records of a lookup, the rows listed in the table. At one fix a minute that is about three hours, so a trip was missing once the phone had been still for longer than that, while the page said it showed every saved record. The records were never lost. A lookup now loads its whole range, up to 10,000 records at a time, and the map no longer depends on how many rows the table lists. A larger range says how far back it is loaded and offers **Load earlier records**.
 - **The history map opens on the whole trail** instead of zooming in on the newest point. Choosing a record still zooms in on it.
+- **History lookups show their progress**: a loading wheel with the number of records read so far. If the server stops answering, the page says so after 30 seconds, keeps the records it already has and lets you continue, instead of appearing to load forever.
 
 ## 1.1.33 — Android code 49
 

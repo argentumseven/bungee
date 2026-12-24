@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { loadPages, mergeNewest, MAX_RECORDS, PAGE_SIZE } from "../web/src/historyPages.ts";
+import { loadPages, mergeNewest, withDeadline, MAX_RECORDS, PAGE_SIZE } from "../web/src/historyPages.ts";
 const key = record => record.at;
 /** Behaves like the server: newest first, strictly before the cursor. */
 const server = (times, size = PAGE_SIZE) => async before => {
@@ -41,4 +41,18 @@ test("a refresh keeps the older rows and never leaves a hidden gap", async () =>
   assert.equal(mergeNewest(loaded, await server(range(1, 60), 10)(null), key), null);
   const erased = mergeNewest(loaded, { records: [], next_before: null }, key);
   assert.deepEqual(erased.records, []);
+});
+test("progress counts up as pages arrive", async () => {
+  const seen = [];
+  await loadPages(server(range(1, 2500)), null, count => seen.push(count));
+  assert.deepEqual(seen, [1000, 2000, 2500]);
+});
+test("a request that never answers fails with an explanation; leaving the page stays silent", async () => {
+  const stalled = signal => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError"))));
+  await assert.rejects(withDeadline(new AbortController().signal, stalled, 20), /did not answer/);
+  const left = new AbortController();
+  const pending = withDeadline(left.signal, stalled, 5000);
+  left.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.equal(await withDeadline(new AbortController().signal, async () => 7, 20), 7);
 });

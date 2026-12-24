@@ -11,6 +11,7 @@ export const MAX_RECORDS = 10000;
 export async function loadPages<T>(
   fetchPage: (before: number | null) => Promise<HistoryPage<T>>,
   before: number | null = null,
+  onProgress?: (loaded: number) => void,
 ): Promise<HistoryPage<T> & { failed?: Error }> {
   const records: T[] = [];
   do {
@@ -18,6 +19,7 @@ export async function loadPages<T>(
       const page = await fetchPage(before);
       records.push(...page.records);
       before = page.next_before;
+      onProgress?.(records.length);
     } catch (error) {
       if (!records.length) throw error;
       return { records, next_before: before, failed: error as Error };
@@ -34,4 +36,24 @@ export function mergeNewest<T>(loaded: HistoryPage<T>, newest: HistoryPage<T>, k
   if (!loaded.records.length || key(loaded.records[0]) < oldest) return null;
   const older = loaded.records.filter(record => key(record) < oldest);
   return { records: [...newest.records, ...older], next_before: older.length ? loaded.next_before : oldest };
+}
+
+/** The server gives up on a page after five seconds. A request that is still open long after that has lost its
+ *  connection, and without a limit it would look like loading forever. */
+export const PAGE_DEADLINE = 30000;
+export async function withDeadline<T>(signal: AbortSignal, request: (signal: AbortSignal) => Promise<T>, limit = PAGE_DEADLINE): Promise<T> {
+  const page = new AbortController(), stop = () => page.abort();
+  let late = false;
+  if (signal.aborted) stop();
+  signal.addEventListener("abort", stop);
+  const timer = setTimeout(() => { late = true; stop(); }, limit);
+  try {
+    return await request(page.signal);
+  } catch (error) {
+    if (late) throw new Error(`The server did not answer within ${Math.round(limit / 1000)} seconds. Check the connection and try again.`);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", stop);
+  }
 }

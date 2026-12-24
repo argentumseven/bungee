@@ -135,3 +135,26 @@ test("a range too large to load says so and can be continued", async t => {
   assert.equal(await page.locator(".history-partial").count(), 0);
   await page.getByText(/of 10,050 loaded records/).waitFor();
 });
+
+test("a slow lookup shows that it is working, and a dead connection ends in an explanation", async t => {
+  const f = await fixture(t), p = await phone(f), now = Math.floor(Date.now() / 1000);
+  f.sql("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2500) INSERT INTO location_history(device_id,observed_at,received_at,latitude,longitude,accuracy) SELECT ?,?-i*60,?-i*60,33,-80,10 FROM n", [p.id, now, now]);
+  const page = await dashboard(t, f);
+  await page.getByRole("table").waitFor();
+  // Hold the second page back, then never answer it.
+  await page.route("**/api/devices/*/history?*", route => route.request().url().includes("before=") ? undefined : route.continue());
+  await page.getByRole("button", { name: "Show all saved history", exact: true }).click();
+  const loading = page.locator(".history-loading[role=status]");
+  await loading.getByText(/1,000 records so far/).waitFor();
+  assert.equal(await loading.locator("svg.spin").count(), 1);
+  assert.equal(await page.getByText(/Showing every saved record in this range/).count(), 0);
+  await page.clock.fastForward(31000);
+  await page.getByRole("alert").getByText(/did not answer within 30 seconds/).waitFor();
+  assert.equal(await page.locator(".history-loading").count(), 0);
+  // What did arrive stays on the page, is labelled as partial, and can be continued.
+  await page.getByText(/Only the newest 1,000 records of this range are loaded/).waitFor();
+  await page.unroute("**/api/devices/*/history?*");
+  await page.getByRole("button", { name: "Load earlier records", exact: true }).click();
+  await page.getByText(/of 2,500 loaded records/).waitFor();
+  assert.equal(await page.getByRole("alert").count(), 0);
+});

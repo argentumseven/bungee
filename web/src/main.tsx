@@ -68,7 +68,7 @@ import { MapManager } from "./MapManager";
 import { AppUpdates } from "./AppUpdates";
 import { ServerUpdates } from "./ServerUpdates";
 import { HistoryImport } from "./HistoryImport";
-import { loadPages, mergeNewest, PAGE_SIZE, type HistoryPage } from "./historyPages";
+import { loadPages, mergeNewest, PAGE_SIZE, withDeadline, type HistoryPage } from "./historyPages";
 
 type Location = {
   latitude: number;
@@ -1375,6 +1375,7 @@ function HistoryView({ device, initialKind="locations" }: { device: Device; init
   // Until someone picks a record, the map frames the whole trail instead of zooming in on the newest point.
   const [picked, setPicked] = useState(false);
   const [visible, setVisible] = useState(TABLE_ROWS);
+  const [progress, setProgress] = useState(0);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const [exportStarted, setExportStarted] = useState(false);
@@ -1383,10 +1384,13 @@ function HistoryView({ device, initialKind="locations" }: { device: Device; init
   const loadedTo = useRef(range.to);
   const endpoint = (before?: number | null, until = loadedTo.current) =>
     `/devices/${device.id}/history?${new URLSearchParams({ from: String(range.from), to: String(until), kind: range.kind, source: range.kind==="locations"?range.source:"all", limit: String(PAGE_SIZE), ...(range.recurrence === "interval" ? { every: String(range.minutes * 60) } : range.recurrence === "daily" ? { daily: range.daily, timezone: range.timezone, tolerance: String(range.tolerance * 60) } : {}), ...(before ? { before: String(before) } : {}) })}`;
+  const readPage = (signal: AbortSignal, before: number | null, until?: number) =>
+    withDeadline(signal, limited => api<HistoryPage<HistoryRecord>>(endpoint(before, until), { signal: limited }));
   useEffect(() => {
     const abort = new AbortController();
     request.current = abort;
     setBusy(true);
+    setProgress(0);
     setError("");
     setRecords([]);
     setChosen(null);
@@ -1401,11 +1405,11 @@ function HistoryView({ device, initialKind="locations" }: { device: Device; init
       loading = true;
       const until = followLatest.current ? Math.floor(Date.now() / 1000) + 120 : range.to;
       try {
-        const page = (before: number | null) => api<HistoryPage<HistoryRecord>>(endpoint(before, until), { signal: abort.signal });
+        const page = (before: number | null) => readPage(abort.signal, before, until);
         // Most refreshes read only the newest page. Once a minute the whole range is read again, because
         // fixes sent after an outage can be older than that page.
         const merged = initial || ++refreshes % 4 === 0 ? null : mergeNewest(loaded, await page(null), key);
-        const data: HistoryPage<HistoryRecord> & { failed?: Error } = merged ?? await loadPages(page);
+        const data: HistoryPage<HistoryRecord> & { failed?: Error } = merged ?? await loadPages(page, null, count => { if (initial && !abort.signal.aborted) setProgress(count); });
         if (abort.signal.aborted) return;
         const failed = data.failed;
         if (failed && !initial) throw failed;
@@ -1441,8 +1445,10 @@ function HistoryView({ device, initialKind="locations" }: { device: Device; init
     request.current = abort;
     const signal = abort.signal;
     setBusy(true);
+    setProgress(0);
+    setError("");
     try {
-      const data = await loadPages<HistoryRecord>(before => api(endpoint(before), { signal }), next);
+      const data = await loadPages(before => readPage(signal, before), next, count => { if (!signal.aborted) setProgress(count); });
       if (signal.aborted) return;
       setRecords((old) => [...old, ...data.records]);
       setNext(data.next_before);
@@ -1466,6 +1472,7 @@ function HistoryView({ device, initialKind="locations" }: { device: Device; init
     .reverse(), [records]);
   const displayTrail = useMemo(() => gpsTrail(points), [points]);
   const oldest = records.at(-1);
+  const loadingText = <><LoaderCircle className="spin" size={18} aria-hidden="true" /> Loading saved history…{progress > 0 && ` ${progress.toLocaleString()} records so far`}</>;
   return (
     <section className="panel history-panel">
       <div className="panel-heading">
@@ -1661,13 +1668,15 @@ function HistoryView({ device, initialKind="locations" }: { device: Device; init
           ? `Showing the newest saved record in each ${range.minutes}-minute interval, anchored at the start of this range. Empty intervals remain gaps. Limit: 366 days and 10,000 buckets per lookup.`
           : range.recurrence === "daily"
             ? `Showing the closest saved record within ±${range.tolerance} minutes of ${range.daily} in ${range.timezone}, up to 366 days. Missing spring-forward times are skipped; repeated fall-back times use the first occurrence.`
-            : next === null
+            : busy || error
+              ? ""
+              : next === null
               ? "Showing every saved record in this range."
               : "This range holds more records than are loaded."}{" "}
         Recurrence changes this lookup and its CSV export; all original records
         stay saved.
       </p>
-      {busy && <p role="status">Loading saved history…</p>}
+      {busy && <p className="history-loading" role="status">{loadingText}</p>}
       {!busy && !error && !records.length && (
         <p>
           No saved records in this time range. Offline phones upload queued GPS
@@ -1803,6 +1812,10 @@ function HistoryView({ device, initialKind="locations" }: { device: Device; init
         <button className="secondary" disabled={busy} onClick={more}>
           Load older records
         </button>
+      )}
+      {busy && records.length > 0 && (
+        // The other notice is above the map, out of sight from this button.
+        <p className="history-loading" aria-hidden="true">{loadingText}</p>
       )}
       <p className="fine">
         GPS time is when the fix was observed. Received time is when your server
