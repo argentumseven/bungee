@@ -277,6 +277,12 @@ A diagnostics report from a phone with Android Location off and an app one relea
 
 <img src="screenshots/mobile-phone-diagnostics.png" width="330" alt="Mobile phone diagnostics report in the Bungee web manager">
 
+### Mobile phone diagnostics, likely out of date
+
+The same report three days later, after Location was turned on. Every result is still listed with its age, and the panel says why the report is likely out of date.
+
+<img src="screenshots/mobile-phone-diagnostics-out-of-date.png" width="330" alt="A three-day-old phone diagnostics report marked likely out of date in the Bungee web manager">
+
 ### Mobile phone app updates
 
 The server's APK preparation status, shown at 390 pixels with the signing-key help collapsed.

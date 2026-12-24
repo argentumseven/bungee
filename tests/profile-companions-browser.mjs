@@ -334,7 +334,7 @@ test('one phone view supports profile pairing, verified focus, diagnostics, manu
    diagnostic_checks:[{label:'Android location services',status:'ok',detail:'Location is on.'}],
  })).status,200);
  await report.getByText('Location is on.',{exact:true}).waitFor();
- await report.getByText(/Work reported in at/).waitFor();
+ await report.getByText(/^Work ran these checks at/).waitFor();
 
  // When the most recent foreground profile leaves focus, a delayed older
  // positive report must not become active again.
@@ -351,6 +351,9 @@ test('one phone view supports profile pairing, verified focus, diagnostics, manu
  assert.equal(await perProfile.getByRole('button',{name:/in Sandbox$/}).isDisabled(),true);
  await perProfile.getByRole('button',{name:'Run when active in Work'}).click();
  await report.getByText(/Queued\. Waiting for Work to be active/).waitFor();
+ // Asking again keeps the last results in view until new ones arrive.
+ await report.getByText(/The report below is from the previous run\./).waitFor();
+ assert.equal(await report.getByText('Location is on.',{exact:true}).count(),1);
  // A waiting request can be withdrawn from its row, so the row is never stuck.
  await perProfile.getByRole('listitem').filter({hasText:'Work'}).getByText(/^Queued\. Runs when Work is in front\./).waitFor();
  await perProfile.getByRole('button',{name:'Cancel request for Work'}).waitFor();
@@ -365,6 +368,8 @@ test('one phone view supports profile pairing, verified focus, diagnostics, manu
  // Both server checks name Work: its app version, and that it is the profile in front now.
  assert.equal(await report.getByText('Checked by the server now for Work',{exact:true}).count(),2);
  await report.getByText(/^Work is the active profile\./).waitFor();
+ // The row refreshes separately from the report; it offers another run once it knows this one finished.
+ await perProfile.getByRole('button',{name:'Run diagnostics in Work'}).waitFor();
  await shot('diagnostics',report);
 
  // Manual targeting stays on the phone page. A background profile gets its message once it is in front.

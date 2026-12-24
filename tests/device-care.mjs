@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { agreement, duration, resolve, validCustom } from "../web/src/connectionProfile.ts";
-import { attentionCount, diagnosticsReadiness } from "../web/src/diagnosticsReadiness.ts";
+import { attentionCount, diagnosticsReadiness, outOfDateText } from "../web/src/diagnosticsReadiness.ts";
 import { cameraProtection } from "../web/src/cameraProtection.ts";
 
 // The same values the server sends from GET /api/devices/{id}/connection.
@@ -64,6 +64,15 @@ test("diagnostics readiness names out-of-date installations; when it runs is dec
   const attention = { label: "App version", status: "attention", detail: "Out of date." };
   assert.equal(attentionCount([{ label: "GPS", status: "ok", detail: "" }], [attention]), 1);
   assert.equal(attentionCount(null, []), 0);
+});
+
+test("an out-of-date diagnostics report says why in plain words", () => {
+  const ran = 1_000_000;
+  assert.equal(outOfDateText({ reason: "age" }, ran, ran + 3 * 86400), "The checks ran 3 d ago. Battery, network and storage change within hours.");
+  assert.equal(outOfDateText({ reason: "app_version" }, ran, ran + 60), "Bungee's version on the phone has changed since the checks ran.");
+  assert.equal(outOfDateText({ reason: "location_services_off", at: ran + 600 }, ran, ran + 1200), "Location was turned off 10 min ago, after the checks ran.");
+  // A later server may know reasons this page does not.
+  assert.equal(outOfDateText({ reason: "something_new" }, ran, ran + 60), "A setting on the phone has changed since the checks ran.");
 });
 
 test("theft-photo protection follows the phone's opt-in, and old reports say so", () => {

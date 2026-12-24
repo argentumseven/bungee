@@ -118,7 +118,7 @@ A profile whose Bungee app is not running cannot collect, and Android may stop b
 
 ### Diagnostics, theft photos and connection profiles in each profile
 
-From **1.1.27** the phone page always shows **Phone diagnostics** with one row per installation. Each row says whether that installation can run diagnostics now, or why not (not connected, recovery commands not approved, out of date). **Run diagnostics** in a row runs the checks in that profile; from 1.1.28 a profile in the background offers **Run when active** instead, and the request [waits](#requests-that-wait-for-a-profile) until that profile is in front. **Show report** switches between profiles' latest reports. The server's **App version** check is made for the profile whose report is shown.
+From **1.1.27** the phone page always shows **Phone diagnostics** with one row per installation. Each row says whether that installation can run diagnostics now, or why not (not connected, recovery commands not approved, out of date). **Run diagnostics** in a row runs the checks in that profile; from 1.1.28 a profile in the background offers **Run when active** instead, and the request [waits](#requests-that-wait-for-a-profile) until that profile is in front. **Show report** switches between the profiles' last reports, which stay available and are marked when they are [likely out of date](MANAGEMENT.md#phone-diagnostics). The server's **App version** check is made for the profile whose report is shown.
 
 ![Phone diagnostics on a phone with three profiles: each row shows readiness and runs that profile's checks, and the server flags Work's out-of-date app](screenshots/profile-workflow-diagnostics.png)
 

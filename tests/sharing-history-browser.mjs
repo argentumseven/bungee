@@ -184,6 +184,34 @@ test("diagnostics reports return to their own panel and activity filters use eve
   await report.getByText("Checked by the server now", { exact: true }).waitFor();
   await page.evaluate(() => document.fonts.ready);
   await report.screenshot({ path: "docs/screenshots/mobile-phone-diagnostics.png", animations: "disabled" });
+  assert.equal(await report.getByText("Likely out of date").count(), 0);
+
+  // Three days later the request is gone and the phone has changed. The whole report is still there, marked as old.
+  f.sql("DELETE FROM commands");
+  f.sql("UPDATE diagnostic_reports SET ran_at=?,received_at=?", [now - 3 * 86400, now - 3 * 86400]);
+  f.sql("INSERT INTO sharing_events(device_id,event_id,reason,at,recorded_at,received_at) VALUES(?,'location-on','location_services_on',?,?,?)", [p.id, now - 7200, now - 7200, now - 7200]);
+  await report.getByText("Likely out of date").first().waitFor();
+  await report.getByText("The checks ran 3 d ago. Battery, network and storage change within hours.", { exact: true }).waitFor();
+  await report.getByText("Location was turned on 2 h ago, after the checks ran.", { exact: true }).waitFor();
+  for (const check of receipt.diagnostic_checks) assert.equal(await report.getByText(check.detail, { exact: true }).count(), 1, check.label);
+  assert.equal(await report.getByText("Reported 3 d ago", { exact: true }).count(), receipt.diagnostic_checks.length);
+  await report.screenshot({ path: "docs/screenshots/mobile-phone-diagnostics-out-of-date.png", animations: "disabled" });
+  // A page opened now finds it too, and asking again does not hide it, whether or not the phone answers.
+  await page.reload();
+  await page.getByRole("button", { name: /^Devices/ }).click();
+  await report.getByText("Location is disabled in Android Settings.", { exact: true }).waitFor();
+  await page.getByRole("button", { name: /Check phone diagnostics/ }).click();
+  await report.getByText(/Waiting for .+ The report below is from the previous run\.$/).waitFor();
+  assert.equal(await report.getByText("Location is disabled in Android Settings.", { exact: true }).count(), 1);
+  f.sql("UPDATE commands SET expires=?", [now - 1]);
+  await report.getByText(/^The last request to .+ expired before a report came back\./).waitFor();
+  assert.equal(await report.getByText("Location is disabled in Android Settings.", { exact: true }).count(), 1);
+  // Even when every old check passed, an old report does not read as a clean bill of health now.
+  f.sql("UPDATE diagnostic_reports SET checks=?", [JSON.stringify([{ label: "Android location services", status: "ok", detail: "Location was on." }])]);
+  assert.equal((await p.request("/v1/sync", { report: { recovery_consent: true, app_version_code: release.android_version_code } })).status, 200);
+  await report.getByText("Location was on.", { exact: true }).waitFor();
+  await report.getByText(/check needs? attention/).waitFor({ state: "detached" });
+  assert.equal(await report.getByText("No issues flagged").count(), 0);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await page.getByRole("button", { name: "Activity", exact: true }).click();
   await page.getByText(/Earlier activity fixture/).waitFor();

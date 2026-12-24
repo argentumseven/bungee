@@ -596,6 +596,7 @@ pub(crate) fn erase_history(
         crate::sharing::erase(&tx, id)?;
         crate::photos::erase_in(&tx, id)?;
         tx.execute("DELETE FROM state_history WHERE device_id=?", [id])?;
+        crate::diagnostics::erase(&tx, id)?;
         tx.execute(
             "UPDATE devices SET network_floor=MAX(network_floor,COALESCE((SELECT MAX(observed_at) FROM network_history WHERE device_id=?),0),?) WHERE id=?",
             params![id, now(), id],
@@ -985,7 +986,12 @@ pub async fn ack(
                 &input.status,
                 input.diagnostic_checks.as_deref(),
             )?;
+            let ran_at = input.attempted_at.unwrap_or(received).min(received);
             if status == "canceled" {
+                // Stopping retries does not unmake a report the phone had already finished.
+                if let Some(checks) = &checks {
+                    crate::diagnostics::save(&db, &id, &input.id, ran_at, received, checks)?;
+                }
                 // Settle the durable phone receipt, while preserving the cancellation.
                 // Work already offered may have run; keep its actual result visible.
                 db.execute("UPDATE commands SET receipt_received_at=?,result=? WHERE id=? AND device_id=? AND canceled_after_offer=1",params![received,format!("Canceled; phone later reported {}: {}",input.status,input.result),input.id,id])?;
@@ -1018,6 +1024,10 @@ pub async fn ack(
             } else if input.status == "accepted" && kind != "reboot" {
                 "invalid_status"
             } else {
+                // Saved first: if this fails the phone repeats the receipt, so the report is not lost.
+                if let Some(checks) = &checks {
+                    crate::diagnostics::save(&db, &id, &input.id, ran_at, received, checks)?;
+                }
                 db.execute("UPDATE commands SET status=?,result=?,receipt_received_at=?,diagnostic_checks=? WHERE id=? AND device_id=?",
                     params![input.status,input.result,received,checks,input.id,id])?;
                 "recorded"
@@ -1068,6 +1078,7 @@ pub async fn revoke(
             "erased_photos",
             "device_policies",
             "connection_profiles",
+            "diagnostic_reports",
         ] {
             tx.execute(&format!("DELETE FROM {table} WHERE device_id=?"), [&member])?;
         }

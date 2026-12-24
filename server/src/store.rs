@@ -79,6 +79,24 @@ fn initialize(db: &Connection) -> rusqlite::Result<()> {
             )?;
         }
     }
+    // Each installation's last diagnostics report outlives the request that asked for it, which is
+    // deleted after a day. Requests are copied only when the table is new: a restart must not bring
+    // back an erased report. CASCADE keeps an older server able to delete a phone after a rollback.
+    let reports_exist: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='diagnostic_reports')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !reports_exist {
+        tx.execute_batch("CREATE TABLE diagnostic_reports(
+            device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE, command_id TEXT NOT NULL,
+            ran_at INTEGER NOT NULL, received_at INTEGER NOT NULL, app_version_code INTEGER,
+            android_version TEXT, checks TEXT NOT NULL);
+          INSERT OR REPLACE INTO diagnostic_reports(device_id,command_id,ran_at,received_at,checks)
+            SELECT device_id,id,receipt_received_at,receipt_received_at,diagnostic_checks FROM commands
+            WHERE kind='diagnostics' AND diagnostic_checks IS NOT NULL AND receipt_received_at IS NOT NULL
+            ORDER BY receipt_received_at,rowid;")?;
+    }
     let location_columns = tx
         .prepare("PRAGMA table_info(location_history)")?
         .query_map([], |r| r.get::<_, String>(1))?

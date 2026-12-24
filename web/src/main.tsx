@@ -1246,8 +1246,8 @@ function App() {
             {modal === "clear_location" && (
               <>
                 <p>
-                  Erase GPS history, IP observations, recovery photos, check-in logs, and the
-                  last-known location for {clearTarget?.name}? The phone stays
+                  Erase GPS history, IP observations, recovery photos, check-in logs, the
+                  last diagnostics report, and the last-known location for {clearTarget?.name}? The phone stays
                   paired. New fixes can appear while sharing is enabled; older
                   queued fixes will not restore erased history.
                 </p>
