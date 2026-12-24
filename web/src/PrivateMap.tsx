@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { api } from "./api";
@@ -47,16 +47,27 @@ export const geoLabel = (g: GeoIP | null | undefined) =>
       "Area unavailable"
     : "No estimate available";
 
+/** Moving the map redraws at once and forgets the frame Leaflet had already queued, so a map replaced
+ *  before that frame would draw on a canvas that is gone. */
+const TrailCanvas = L.Canvas.extend({
+  _redraw(this: { _ctx?: CanvasRenderingContext2D }) {
+    if (this._ctx) (L.Canvas.prototype as unknown as { _redraw(): void })._redraw.call(this);
+  },
+}) as unknown as new () => L.Canvas;
+
 export function PrivateMap({
   points,
   selected,
   network,
   label,
+  fitTrail = false,
 }: {
   points: Point[];
   selected?: Point | null;
   network?: NetworkObservation | null;
   label: string;
+  /** Open on the whole trail instead of the selected or newest point. */
+  fitTrail?: boolean;
 }) {
   const container = useRef<HTMLDivElement>(null),
     map = useRef<L.Map | null>(null),
@@ -64,8 +75,8 @@ export function PrivateMap({
   const [status, setStatus] = useState<Geography | null>(null),
     [error, setError] = useState(""),
     [missing, setMissing] = useState(false);
-  const signature = JSON.stringify({ points, selected, network });
-  const ignored = gpsTrail(points).ignored;
+  const signature = JSON.stringify({ points, selected, network, fitTrail });
+  const ignored = useMemo(() => gpsTrail(points).ignored, [points]);
   useEffect(() => {
     const abort = new AbortController();
     const load=()=>api<Geography>("/geography", { signal: abort.signal })
@@ -82,6 +93,8 @@ export function PrivateMap({
     const m = L.map(container.current, {
       attributionControl: false,
       scrollWheelZoom: false,
+      // One SVG element per fix is too slow for a full day of history.
+      renderer: new TrailCanvas(),
       minZoom: status?.maps?.min_zoom || 0,
       maxZoom: status?.maps?.max_zoom ?? 18,
     });
@@ -155,7 +168,9 @@ export function PrivateMap({
         .addTo(m)
         .bindTooltip("Approximate IP area — not a GPS fix");
     }
-    if (focus) m.setView([focus.latitude,focus.longitude],Math.min(status?.maps?.max_zoom??16,uncertainPosition(focus)?11:16));
+    if (fitTrail && focus && gps.length > 1)
+      m.fitBounds(L.latLngBounds(gps).extend([focus.latitude, focus.longitude]), { padding: [40, 40], maxZoom: Math.min(status?.maps?.max_zoom ?? 16, 16), animate: false });
+    else if (focus) m.setView([focus.latitude,focus.longitude],Math.min(status?.maps?.max_zoom??16,uncertainPosition(focus)?11:16));
     else if (gps.length)
       m.fitBounds(L.latLngBounds(gps), { padding: [40, 40], maxZoom: 15 });
     else if (ipBounds.current)
@@ -170,7 +185,7 @@ export function PrivateMap({
     };
     // Dataset or observation changes replace the map; unrelated dashboard polls do not reset the view.
   }, [status, signature]);
-  if(status?.vector||status?.regions?.length)return <Suspense fallback={<p>Loading local street map…</p>}><VectorMap points={points} selected={selected} network={network} label={label} legacy={!!status.vector} regions={status.regions} overview={!!status.maps?.overview}/></Suspense>;
+  if(status?.vector||status?.regions?.length)return <Suspense fallback={<p>Loading local street map…</p>}><VectorMap points={points} selected={selected} network={network} label={label} fitTrail={fitTrail} legacy={!!status.vector} regions={status.regions} overview={!!status.maps?.overview}/></Suspense>;
   return (
     <div className="private-map-wrap">
       {status?.regional_error&&<p className="notice" role="status">Regional street maps need host repair. Open Maps &amp; storage for the repair command.</p>}

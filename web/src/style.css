@@ -1849,6 +1849,13 @@ select:not(:disabled):hover { border-color: var(--accent-border); }
   color: var(--secondary);
   line-height: 1.7;
 }
+.history-partial {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
 .history-table-wrap {
   max-width: 100%;
   overflow-x: auto;

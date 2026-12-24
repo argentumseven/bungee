@@ -11,10 +11,11 @@ import type {NetworkObservation} from "./PrivateMap";
 maplibregl.setWorkerUrl(workerUrl);
 maplibregl.addProtocol("pmtiles",new Protocol().tile);
 export type MapRegion={id:string;name:string;min_zoom:number;max_zoom:number;bounds?:number[];revision?:string};
-export default function VectorMap({points,selected,network,label,regions=[],legacy=false,overview=false}:{points:GpsPoint[];selected?:GpsPoint|null;network?:NetworkObservation|null;label:string;regions?:MapRegion[];legacy?:boolean;overview?:boolean}) {
+const trailBounds=(points:readonly GpsPoint[])=>points.reduce((b,p)=>b.extend([p.longitude,p.latitude]),new maplibregl.LngLatBounds());
+export default function VectorMap({points,selected,network,label,regions=[],legacy=false,overview=false,fitTrail=false}:{points:GpsPoint[];selected?:GpsPoint|null;network?:NetworkObservation|null;label:string;regions?:MapRegion[];legacy?:boolean;overview?:boolean;fitTrail?:boolean}) {
  const element=useRef<HTMLDivElement>(null),map=useRef<maplibregl.Map|null>(null);
  const [error,setError]=useState(""),[street,setStreet]=useState(""),[covered,setCovered]=useState<boolean|null>(null);
- const signature=JSON.stringify({points,selected,network,regions,legacy,overview});
+ const signature=JSON.stringify({points,selected,network,regions,legacy,overview,fitTrail});
  useEffect(()=>{
   if(!element.current)return;
   setError("");setStreet("");setCovered(null);
@@ -37,11 +38,16 @@ export default function VectorMap({points,selected,network,label,regions=[],lega
   m.addControl(new maplibregl.NavigationControl(),"top-left");m.addControl(new maplibregl.ScaleControl({unit:"metric"}),"bottom-left");m.scrollZoom.disable();
   m.on("error",()=>setError("Some map tiles are unavailable. Check downloaded coverage in Maps & storage."));
   const clean=gpsTrail(points),focus=savedPosition(points,selected);
+  const frame=()=>{
+   if(!focus)return;
+   if(fitTrail&&clean.points.length>1)m.fitBounds(trailBounds([...clean.points,focus]),{padding:45,maxZoom:16,animate:false});
+   else m.jumpTo({center:[focus.longitude,focus.latitude],zoom:uncertainPosition(focus)?11:16});
+  };
   if(focus){
    const dot=document.createElement("div");dot.className=`saved-gps-marker${uncertainPosition(focus)?" uncertain":""}`;dot.setAttribute("role","img");dot.setAttribute("aria-label","Last saved GPS position");
    dot.title=`Saved ${focus.observed_at?new Date(focus.observed_at*1000).toLocaleString():"time unknown"} · ${focus.accuracy!==undefined?`reported accuracy ±${Math.round(focus.accuracy)} m`:"accuracy unknown"}`;
    new maplibregl.Marker({element:dot}).setLngLat([focus.longitude,focus.latitude]).addTo(m);
-   m.jumpTo({center:[focus.longitude,focus.latitude],zoom:uncertainPosition(focus)?11:16});
+   frame();
   }
   m.on("idle",()=>{
    const center=m.project(m.getCenter());
@@ -64,12 +70,12 @@ export default function VectorMap({points,selected,network,label,regions=[],lega
    m.addLayer({id:"trail",type:"line",source:"observations",filter:["==","kind","trail"],paint:{"line-color":"#356b81","line-width":3}});
    m.addLayer({id:"gps",type:"circle",source:"observations",filter:["==","kind","gps"],paint:{"circle-color":"#79b5c0","circle-radius":["case",["==",["get","selected"],true],8,4],"circle-stroke-width":2,"circle-stroke-color":"#234d60"}});
    m.addLayer({id:"ip",type:"circle",source:"observations",filter:["==","kind","ip"],paint:{"circle-color":"#e8b76b","circle-radius":8,"circle-stroke-width":2,"circle-stroke-color":"#a46818"}});
-   if(focus)m.jumpTo({center:[focus.longitude,focus.latitude],zoom:uncertainPosition(focus)?11:16});
+   if(focus)frame();
    else if(geo?.latitude!=null&&geo.longitude!=null)m.jumpTo({center:[geo.longitude,geo.latitude],zoom:7});
   });
   const resize=new ResizeObserver(()=>m.resize());resize.observe(element.current);
   return()=>{resize.disconnect();map.current=null;m.remove();};
  },[signature]);
- const showAll=()=>{const clean=gpsTrail(points).points;if(!clean.length)return;const b=new maplibregl.LngLatBounds();for(const p of clean)b.extend([p.longitude,p.latitude]);map.current?.fitBounds(b,{padding:45,maxZoom:16});};
+ const showAll=()=>{const clean=gpsTrail(points).points;if(!clean.length)return;map.current?.fitBounds(trailBounds(clean),{padding:45,maxZoom:16});};
  return <div className="private-map-wrap"><div className="private-map" ref={element} role="img" aria-label={label}/><div className="private-map-key"><span className="gps-key">● GPS</span><span className="ip-key">● Approximate IP area</span>{points.length>1&&<button type="button" onClick={showAll}>Show all loaded points</button>}{network?.geoip?.latitude!=null&&network.geoip.longitude!=null&&<button type="button" onClick={()=>map.current?.jumpTo({center:[network.geoip!.longitude!,network.geoip!.latitude!],zoom:7})}>Show IP estimate</button>}<button type="button" onClick={()=>window.dispatchEvent(new Event("bungee:maps"))}>Manage maps</button></div><div className="private-map-status" role="status">{error||(covered===false?"No local street detail visible here · check downloaded coverage in Maps & storage":`Local street map · ${regions.length||1} archive${regions.length>1?"s":""} · no external provider requests`)}</div>{street&&<p className="map-street-label">{street}</p>}<div className="map-attribution">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a> · Protomaps{overview&&" · Natural Earth"}</div></div>;
 }

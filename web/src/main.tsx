@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from "react";
+import React, { useEffect, useMemo, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
@@ -68,6 +68,7 @@ import { MapManager } from "./MapManager";
 import { AppUpdates } from "./AppUpdates";
 import { ServerUpdates } from "./ServerUpdates";
 import { HistoryImport } from "./HistoryImport";
+import { loadPages, mergeNewest, PAGE_SIZE, type HistoryPage } from "./historyPages";
 
 type Location = {
   latitude: number;
@@ -1336,7 +1337,7 @@ type HistoryRecord = Partial<Location> & {
   ip?: string;
   geoip?: NetworkObservation["geoip"];
 };
-type HistoryPage = { records: HistoryRecord[]; next_before: number | null };
+const TABLE_ROWS = 200;
 const localDateTime = (time: number) => {
   const d = new Date(time);
   return new Date(time - d.getTimezoneOffset() * 60000)
@@ -1371,6 +1372,9 @@ function HistoryView({ device, initialKind="locations" }: { device: Device; init
   const [records, setRecords] = useState<HistoryRecord[]>([]);
   const [next, setNext] = useState<number | null>(null);
   const [chosen, setChosen] = useState<HistoryRecord | null>(null);
+  // Until someone picks a record, the map frames the whole trail instead of zooming in on the newest point.
+  const [picked, setPicked] = useState(false);
+  const [visible, setVisible] = useState(TABLE_ROWS);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const [exportStarted, setExportStarted] = useState(false);
@@ -1378,7 +1382,7 @@ function HistoryView({ device, initialKind="locations" }: { device: Device; init
   const followLatest = useRef(true);
   const loadedTo = useRef(range.to);
   const endpoint = (before?: number | null, until = loadedTo.current) =>
-    `/devices/${device.id}/history?${new URLSearchParams({ from: String(range.from), to: String(until), kind: range.kind, source: range.kind==="locations"?range.source:"all", limit: "200", ...(range.recurrence === "interval" ? { every: String(range.minutes * 60) } : range.recurrence === "daily" ? { daily: range.daily, timezone: range.timezone, tolerance: String(range.tolerance * 60) } : {}), ...(before ? { before: String(before) } : {}) })}`;
+    `/devices/${device.id}/history?${new URLSearchParams({ from: String(range.from), to: String(until), kind: range.kind, source: range.kind==="locations"?range.source:"all", limit: String(PAGE_SIZE), ...(range.recurrence === "interval" ? { every: String(range.minutes * 60) } : range.recurrence === "daily" ? { daily: range.daily, timezone: range.timezone, tolerance: String(range.tolerance * 60) } : {}), ...(before ? { before: String(before) } : {}) })}`;
   useEffect(() => {
     const abort = new AbortController();
     request.current = abort;
@@ -1386,21 +1390,32 @@ function HistoryView({ device, initialKind="locations" }: { device: Device; init
     setError("");
     setRecords([]);
     setChosen(null);
+    setPicked(false);
+    setVisible(TABLE_ROWS);
     setNext(null);
-    let loading = false;
+    let loading = false, refreshes = 0;
+    let loaded: HistoryPage<HistoryRecord> = { records: [], next_before: null };
+    const key = (record: HistoryRecord) => (range.kind === "state" ? record.id : record.observed_at)!;
     async function refresh(initial = false) {
       if (loading) return;
       loading = true;
       const until = followLatest.current ? Math.floor(Date.now() / 1000) + 120 : range.to;
       try {
-        const data = await api<HistoryPage>(endpoint(null, until), { signal: abort.signal });
+        const page = (before: number | null) => api<HistoryPage<HistoryRecord>>(endpoint(before, until), { signal: abort.signal });
+        // Most refreshes read only the newest page. Once a minute the whole range is read again, because
+        // fixes sent after an outage can be older than that page.
+        const merged = initial || ++refreshes % 4 === 0 ? null : mergeNewest(loaded, await page(null), key);
+        const data: HistoryPage<HistoryRecord> & { failed?: Error } = merged ?? await loadPages(page);
         if (abort.signal.aborted) return;
+        const failed = data.failed;
+        if (failed && !initial) throw failed;
+        loaded = { records: data.records, next_before: data.next_before };
         loadedTo.current = until;
         if (followLatest.current) setTo(localDateTime(until * 1000));
         setRecords(data.records);
         setNext(data.next_before);
-        setChosen(old => data.records.find(record => old && (range.kind === "state" ? record.id === old.id : record.observed_at === old.observed_at)) || data.records[0] || null);
-        setError("");
+        setChosen(old => data.records.find(record => old && key(record) === key(old)) || data.records[0] || null);
+        setError(failed?.message ?? "");
       } catch (e) {
         if (!abort.signal.aborted) setError((e as Error).message);
       } finally {
@@ -1415,16 +1430,23 @@ function HistoryView({ device, initialKind="locations" }: { device: Device; init
   async function more() {
     // Keep the selected time range and loaded pages stable while browsing older fixes.
     followLatest.current = false;
+    if (visible < records.length) return setVisible(visible + TABLE_ROWS);
+    await loadEarlier();
+    setVisible(visible + TABLE_ROWS);
+  }
+  async function loadEarlier() {
+    followLatest.current = false;
     request.current?.abort();
     const abort = new AbortController();
     request.current = abort;
     const signal = abort.signal;
     setBusy(true);
     try {
-      const data = await api<HistoryPage>(endpoint(next), { signal });
+      const data = await loadPages<HistoryRecord>(before => api(endpoint(before), { signal }), next);
       if (signal.aborted) return;
       setRecords((old) => [...old, ...data.records]);
       setNext(data.next_before);
+      setError(data.failed?.message ?? "");
     } catch (e) {
       if (!signal.aborted) setError((e as Error).message);
     } finally {
@@ -1438,12 +1460,12 @@ function HistoryView({ device, initialKind="locations" }: { device: Device; init
     a.click();
     setExportStarted(true);
   }
-  const points = records
+  const points = useMemo(() => records
     .filter((r): r is HistoryRecord & { latitude: number; longitude: number } =>
       r.latitude !== undefined && r.longitude !== undefined)
-    .slice()
-    .reverse();
-  const displayTrail = gpsTrail(points);
+    .reverse(), [records]);
+  const displayTrail = useMemo(() => gpsTrail(points), [points]);
+  const oldest = records.at(-1);
   return (
     <section className="panel history-panel">
       <div className="panel-heading">
@@ -1639,7 +1661,9 @@ function HistoryView({ device, initialKind="locations" }: { device: Device; init
           ? `Showing the newest saved record in each ${range.minutes}-minute interval, anchored at the start of this range. Empty intervals remain gaps. Limit: 366 days and 10,000 buckets per lookup.`
           : range.recurrence === "daily"
             ? `Showing the closest saved record within ±${range.tolerance} minutes of ${range.daily} in ${range.timezone}, up to 366 days. Missing spring-forward times are skipped; repeated fall-back times use the first occurrence.`
-            : "Showing every saved record in this range."}{" "}
+            : next === null
+              ? "Showing every saved record in this range."
+              : "This range holds more records than are loaded."}{" "}
         Recurrence changes this lookup and its CSV export; all original records
         stay saved.
       </p>
@@ -1650,14 +1674,21 @@ function HistoryView({ device, initialKind="locations" }: { device: Device; init
           fixes when they reconnect.
         </p>
       )}
+      {next !== null && oldest && (
+        <div className="notice history-partial" role="status">
+          <span>Only the newest {records.length.toLocaleString()} records of this range are loaded, back to {new Date((range.kind === "state" ? oldest.received_at : oldest.observed_at!) * 1000).toLocaleString()}. Anything earlier is saved but not shown.</span>
+          <button type="button" className="secondary" disabled={busy} onClick={() => void loadEarlier()}>Load earlier records</button>
+        </div>
+      )}
       {range.kind === "locations" && points.length > 0 && (
         <>
           <div className="trail-caption">
-            GPS HISTORY · LOADED POINTS · LOCAL DATA ONLY
+            GPS HISTORY · {points.length.toLocaleString()} {points.length === 1 ? "POINT" : "POINTS"} · LOCAL DATA ONLY
           </div>
           <PrivateMap
             points={points as Location[]}
             selected={chosen as Location | null}
+            fitTrail={!picked}
             label="OpenStreetMap GPS history"
           />
 
@@ -1717,14 +1748,14 @@ function HistoryView({ device, initialKind="locations" }: { device: Device; init
               </tr>
             </thead>
             <tbody>
-              {records.map((r) => (
+              {records.slice(0, visible).map((r) => (
                 <tr key={range.kind !== "state" ? r.observed_at : r.id}>
                   {range.kind === "locations" ? (
                     <>
                       <td>
                         <button
                           className="text-button"
-                          onClick={() => setChosen(r)}
+                          onClick={() => { setChosen(r); setPicked(true); }}
                         >
                           {new Date(r.observed_at! * 1000).toLocaleString()}
                         </button>
@@ -1740,7 +1771,7 @@ function HistoryView({ device, initialKind="locations" }: { device: Device; init
                       <td>
                         <button
                           className="text-button"
-                          onClick={() => setChosen(r)}
+                          onClick={() => { setChosen(r); setPicked(true); }}
                         >
                           {new Date(r.observed_at! * 1000).toLocaleString()}
                         </button>
@@ -1767,7 +1798,8 @@ function HistoryView({ device, initialKind="locations" }: { device: Device; init
           </table>
         </div>
       )}
-      {next !== null && (
+      {records.length > visible && <p className="fine">The table lists the newest {visible.toLocaleString()} of {records.length.toLocaleString()} loaded records.{range.kind === "locations" ? " The map uses all of them." : ""}</p>}
+      {(records.length > visible || next !== null) && (
         <button className="secondary" disabled={busy} onClick={more}>
           Load older records
         </button>

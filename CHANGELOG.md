@@ -2,6 +2,13 @@
 
 Versions come from [`release.json`](release.json). Published APK assets include `build.json` with the exact source commit, version code, SHA-256 and signing certificate. Update the server before the matching phone app.
 
+## Unreleased
+
+**Dashboard only.** Rebuild the server; the phone app is unchanged.
+
+- **GPS history left out movement inside the chosen time range.** The map drew only the 200 newest records of a lookup, the rows listed in the table. At one fix a minute that is about three hours, so a trip was missing once the phone had been still for longer than that, while the page said it showed every saved record. The records were never lost. A lookup now loads its whole range, up to 10,000 records at a time, and the map no longer depends on how many rows the table lists. A larger range says how far back it is loaded and offers **Load earlier records**.
+- **The history map opens on the whole trail** instead of zooming in on the newest point. Choosing a record still zooms in on it.
+
 ## 1.1.33 — Android code 49
 
 - **Pair a phone** asks for the device name and its standard 44-character WireGuard public key. To pair another Android user, choose **Add Android profile** on the saved phone. Its existing installation stays main. Existing pairings and profile names are preserved.
